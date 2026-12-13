@@ -13,6 +13,7 @@ import com.example.data.InstalledModel
 import com.example.data.ModelCatalog
 import com.example.data.ModelRepository
 import com.example.data.SettingsStore
+import com.example.phonon.EmotionTextAnalyzer
 import com.example.phonon.EngineLoadState
 import com.example.phonon.LanguageCatalog
 import com.example.phonon.PhononEngineManager
@@ -54,6 +55,9 @@ data class PhononUiState(
     val testPitch: Int = 100,
     val headingPauseMs: Int = TextSegmenter.DEFAULT_HEADING_PAUSE_MS,
     val paragraphPauseMs: Int = TextSegmenter.DEFAULT_PARAGRAPH_PAUSE_MS,
+    val autoProsodyEnabled: Boolean = true,
+    val expressionIntensityPercent: Int = EmotionTextAnalyzer.DEFAULT_EXPRESSION_INTENSITY_PERCENT,
+    val dialogueVoiceId: String? = null,
     val isSynthesizing: Boolean = false,
     val previewingVoiceName: String? = null,
     val lastMetrics: SynthesisMetrics? = null,
@@ -139,11 +143,15 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
                     _uiState.value.catalogVoices
                 }
 
+                val rawDialogueVoice = prefs.dialogueVoiceByModel[effectiveModelId]
+                val resolvedDialogueVoice = rawDialogueVoice?.takeIf { it.isNotBlank() && it in voices }
+
                 _uiState.update { state ->
                     state.copy(
                         installedModels = installed,
                         activeModelId = effectiveModelId,
                         activeVoiceId = resolvedVoice,
+                        dialogueVoiceId = resolvedDialogueVoice,
                         activeLanguageIso1 = resolvedLang,
                         hfTokenInput = if (state.hfTokenInput.isBlank() && prefs.hfToken.isNotBlank()) prefs.hfToken else state.hfTokenInput,
                         hasSavedToken = prefs.hfToken.isNotBlank(),
@@ -151,6 +159,8 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
                         testPitch = prefs.testPitch,
                         headingPauseMs = prefs.headingPauseMs,
                         paragraphPauseMs = prefs.paragraphPauseMs,
+                        autoProsodyEnabled = prefs.autoProsodyEnabled,
+                        expressionIntensityPercent = prefs.expressionIntensityPercent,
                         catalogVoices = cachedVoices,
                     )
                 }
@@ -266,6 +276,25 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch { settingsStore.setParagraphPauseMs(snapped) }
     }
 
+    fun updateAutoProsodyEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(autoProsodyEnabled = enabled) }
+        viewModelScope.launch { settingsStore.setAutoProsodyEnabled(enabled) }
+    }
+
+    fun updateExpressionIntensityPercent(percent: Int) {
+        val snapped = ((percent + 2) / 5 * 5).coerceIn(0, 150)
+        _uiState.update { it.copy(expressionIntensityPercent = snapped) }
+        viewModelScope.launch { settingsStore.setExpressionIntensityPercent(snapped) }
+    }
+
+    fun selectDialogueVoice(voiceId: String?) {
+        viewModelScope.launch {
+            val modelId = _uiState.value.activeModel?.id ?: _uiState.value.activeModelId
+            settingsStore.setDialogueVoice(modelId, voiceId)
+            _uiState.update { it.copy(dialogueVoiceId = voiceId?.takeIf { v -> v.isNotBlank() }) }
+        }
+    }
+
     fun updateTokenInput(value: String) {
         _uiState.update { it.copy(hfTokenInput = value) }
     }
@@ -375,11 +404,14 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
                     modelDir = model.dir,
                     languageIso1 = language,
                     voiceName = voiceName,
+                    dialogueVoiceName = if (previewVoiceTag == null) stateSnapshot.dialogueVoiceId else null,
                     text = text,
                     speechRatePercent = speechRate,
                     pitchPercent = pitch,
                     headingPauseMs = stateSnapshot.headingPauseMs,
                     paragraphPauseMs = stateSnapshot.paragraphPauseMs,
+                    autoProsodyEnabled = if (previewVoiceTag == null) stateSnapshot.autoProsodyEnabled else false,
+                    expressionIntensityPercent = stateSnapshot.expressionIntensityPercent,
                     cancelToken = token,
                 )
                 _uiState.update { it.copy(lastMetrics = metrics) }
@@ -544,10 +576,14 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
                 if (_uiState.value.activeVoiceId == voiceName) {
                     settingsStore.setActiveVoice(model.id, "default")
                 }
+                if (_uiState.value.dialogueVoiceId == voiceName) {
+                    settingsStore.setDialogueVoice(model.id, null)
+                }
                 _uiState.update {
                     it.copy(
                         installedModels = updated,
                         activeVoiceId = if (it.activeVoiceId == voiceName) "default" else it.activeVoiceId,
+                        dialogueVoiceId = if (it.dialogueVoiceId == voiceName) null else it.dialogueVoiceId,
                         statusMessage = "Usunięto głos $voiceName.",
                     )
                 }

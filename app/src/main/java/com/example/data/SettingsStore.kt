@@ -6,10 +6,12 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.phonon.EmotionTextAnalyzer
 import com.example.phonon.TextSegmenter
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -28,10 +30,13 @@ data class AppPreferences(
     val hfToken: String = "",
     val activeModelId: String = ModelCatalog.DEFAULT_MODEL_ID,
     val activeVoiceByModel: Map<String, String> = emptyMap(),
+    val dialogueVoiceByModel: Map<String, String> = emptyMap(),
     val testSpeechRate: Int = 100,
     val testPitch: Int = 100,
     val headingPauseMs: Int = TextSegmenter.DEFAULT_HEADING_PAUSE_MS,
     val paragraphPauseMs: Int = TextSegmenter.DEFAULT_PARAGRAPH_PAUSE_MS,
+    val autoProsodyEnabled: Boolean = true,
+    val expressionIntensityPercent: Int = EmotionTextAnalyzer.DEFAULT_EXPRESSION_INTENSITY_PERCENT,
     val cachedVoicesJsonl: String = "",
 )
 
@@ -47,10 +52,13 @@ class SettingsStore(private val context: Context) {
         val HF_TOKEN_ENC = stringPreferencesKey("hf_token_enc")
         val ACTIVE_MODEL_ID = stringPreferencesKey("active_model_id")
         val ACTIVE_VOICES_JSON = stringPreferencesKey("active_voices_json")
+        val DIALOGUE_VOICES_JSON = stringPreferencesKey("dialogue_voices_json")
         val TEST_SPEECH_RATE = intPreferencesKey("test_speech_rate")
         val TEST_PITCH = intPreferencesKey("test_pitch")
         val HEADING_PAUSE_MS = intPreferencesKey("heading_pause_ms")
         val PARAGRAPH_PAUSE_MS = intPreferencesKey("paragraph_pause_ms")
+        val AUTO_PROSODY_ENABLED = booleanPreferencesKey("auto_prosody_enabled")
+        val EXPRESSION_INTENSITY_PERCENT = intPreferencesKey("expression_intensity_percent")
         val CACHED_VOICES_JSONL = stringPreferencesKey("cached_voices_jsonl")
     }
 
@@ -59,10 +67,14 @@ class SettingsStore(private val context: Context) {
             hfToken = prefs[Keys.HF_TOKEN_ENC]?.let(::decryptToken).orEmpty(),
             activeModelId = prefs[Keys.ACTIVE_MODEL_ID] ?: ModelCatalog.DEFAULT_MODEL_ID,
             activeVoiceByModel = parseVoicesMap(prefs[Keys.ACTIVE_VOICES_JSON]),
+            dialogueVoiceByModel = parseVoicesMap(prefs[Keys.DIALOGUE_VOICES_JSON]),
             testSpeechRate = (prefs[Keys.TEST_SPEECH_RATE] ?: 100).coerceIn(50, 250),
             testPitch = (prefs[Keys.TEST_PITCH] ?: 100).coerceIn(50, 200),
             headingPauseMs = (prefs[Keys.HEADING_PAUSE_MS] ?: TextSegmenter.DEFAULT_HEADING_PAUSE_MS).coerceIn(0, 1500),
             paragraphPauseMs = (prefs[Keys.PARAGRAPH_PAUSE_MS] ?: TextSegmenter.DEFAULT_PARAGRAPH_PAUSE_MS).coerceIn(0, 1000),
+            autoProsodyEnabled = prefs[Keys.AUTO_PROSODY_ENABLED] ?: true,
+            expressionIntensityPercent = (prefs[Keys.EXPRESSION_INTENSITY_PERCENT]
+                ?: EmotionTextAnalyzer.DEFAULT_EXPRESSION_INTENSITY_PERCENT).coerceIn(0, 150),
             cachedVoicesJsonl = prefs[Keys.CACHED_VOICES_JSONL].orEmpty(),
         )
     }
@@ -96,6 +108,18 @@ class SettingsStore(private val context: Context) {
         }
     }
 
+    suspend fun setDialogueVoice(modelId: String, voiceName: String?) {
+        context.phononDataStore.edit { prefs ->
+            val current = parseVoicesMap(prefs[Keys.DIALOGUE_VOICES_JSON]).toMutableMap()
+            if (voiceName.isNullOrBlank()) {
+                current.remove(modelId)
+            } else {
+                current[modelId] = voiceName
+            }
+            prefs[Keys.DIALOGUE_VOICES_JSON] = encodeVoicesMap(current)
+        }
+    }
+
     suspend fun setTestSpeechRate(rate: Int) {
         context.phononDataStore.edit { prefs ->
             prefs[Keys.TEST_SPEECH_RATE] = rate.coerceIn(50, 250)
@@ -117,6 +141,18 @@ class SettingsStore(private val context: Context) {
     suspend fun setParagraphPauseMs(pauseMs: Int) {
         context.phononDataStore.edit { prefs ->
             prefs[Keys.PARAGRAPH_PAUSE_MS] = pauseMs.coerceIn(0, 1000)
+        }
+    }
+
+    suspend fun setAutoProsodyEnabled(enabled: Boolean) {
+        context.phononDataStore.edit { prefs ->
+            prefs[Keys.AUTO_PROSODY_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setExpressionIntensityPercent(percent: Int) {
+        context.phononDataStore.edit { prefs ->
+            prefs[Keys.EXPRESSION_INTENSITY_PERCENT] = percent.coerceIn(0, 150)
         }
     }
 

@@ -65,9 +65,9 @@ private data class PhononTab(
 )
 
 private val PHONON_TABS = listOf(
-    PhononTab("Status i Test", Icons.Rounded.GraphicEq, Icons.Outlined.GraphicEq, "tab_status_test"),
+    PhononTab("Status", Icons.Rounded.GraphicEq, Icons.Outlined.GraphicEq, "tab_status_test"),
     PhononTab("Modele", Icons.Rounded.Inventory2, Icons.Outlined.Inventory2, "tab_models"),
-    PhononTab("Głosy i Ustawienia", Icons.Rounded.Tune, Icons.Outlined.Tune, "tab_voices_settings"),
+    PhononTab("Ustawienia", Icons.Rounded.Tune, Icons.Outlined.Tune, "tab_voices_settings"),
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -155,7 +155,7 @@ fun PhononApp(
                                         contentDescription = tab.label,
                                     )
                                 },
-                                label = { Text(tab.label, maxLines = 1) },
+                                label = { Text(tab.label, maxLines = 1, softWrap = false) },
                                 modifier = Modifier.testTag(tab.testTag),
                             )
                         }
@@ -279,6 +279,9 @@ fun PhononApp(
                                 onClearToken = viewModel::clearHfToken,
                                 onHeadingPauseChange = viewModel::updateHeadingPauseMs,
                                 onParagraphPauseChange = viewModel::updateParagraphPauseMs,
+                                onAutoProsodyEnabledChange = viewModel::updateAutoProsodyEnabled,
+                                onExpressionIntensityChange = viewModel::updateExpressionIntensityPercent,
+                                onSelectDialogueVoice = viewModel::selectDialogueVoice,
                                 onSelectVoice = viewModel::selectVoice,
                                 onPreviewVoice = viewModel::previewVoice,
                                 onDeleteLocalVoice = viewModel::deleteLocalVoice,

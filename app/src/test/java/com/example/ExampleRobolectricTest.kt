@@ -30,9 +30,13 @@ class ExampleRobolectricTest {
         assertEquals("Phonon TTS", context.getString(R.string.app_name))
         val sample = context.getString(R.string.default_polish_sample)
         assertTrue(sample.contains("\n"))
+        assertTrue(sample.contains("—"))
         val prefs = SettingsStore(context).getSnapshotBlocking()
         assertEquals(550, prefs.headingPauseMs)
         assertEquals(300, prefs.paragraphPauseMs)
+        assertEquals(true, prefs.autoProsodyEnabled)
+        assertEquals(100, prefs.expressionIntensityPercent)
+        assertTrue(prefs.dialogueVoiceByModel.isEmpty())
     }
 
     @Test

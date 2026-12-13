@@ -2,10 +2,10 @@
     <string name="app_name">Phonon TTS</string>
     <string name="service_label">Phonon TTS</string>
     <string name="settings_title">Ustawienia Phonon TTS</string>
-    <string name="default_polish_sample">Rozdział pierwszy\nZażółć gęślą jaźń. Słońce powoli wschodziło nad horyzontem.</string>
-    <string name="tab_status_test">Status i Test</string>
+    <string name="default_polish_sample">Rozdział pierwszy\nSłońce powoli chowało się za horyzontem...\n— Stój! Nie ruszaj się! — krzyknął strażnik.\n— Spokojnie, to tylko ja... — szepnęła cicho.</string>
+    <string name="tab_status_test">Status</string>
     <string name="tab_models">Modele</string>
-    <string name="tab_voices_settings">Głosy i Ustawienia</string>
+    <string name="tab_voices_settings">Ustawienia</string>
     <string name="system_tts_open">Otwórz ustawienia TTS systemu</string>
     <string name="play_test">Odtwórz test</string>
     <string name="stop_test">Zatrzymaj</string>

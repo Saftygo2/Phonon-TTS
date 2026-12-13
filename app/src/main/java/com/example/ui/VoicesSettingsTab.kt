@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -31,6 +32,11 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -38,6 +44,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -58,6 +65,7 @@ import com.example.data.ModelCatalog
 import com.example.phonon.LanguageCatalog
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VoicesSettingsTab(
     state: PhononUiState,
@@ -66,6 +74,9 @@ fun VoicesSettingsTab(
     onClearToken: () -> Unit,
     onHeadingPauseChange: (Int) -> Unit,
     onParagraphPauseChange: (Int) -> Unit,
+    onAutoProsodyEnabledChange: (Boolean) -> Unit,
+    onExpressionIntensityChange: (Int) -> Unit,
+    onSelectDialogueVoice: (String?) -> Unit,
     onSelectVoice: (String) -> Unit,
     onPreviewVoice: (String) -> Unit,
     onDeleteLocalVoice: (String) -> Unit,
@@ -75,6 +86,7 @@ fun VoicesSettingsTab(
 ) {
     val context = LocalContext.current
     var showToken by remember { mutableStateOf(false) }
+    var dialogueDropdownExpanded by remember { mutableStateOf(false) }
 
     val openUrl: (String) -> Unit = { url ->
         runCatching {
@@ -172,6 +184,143 @@ fun VoicesSettingsTab(
                             steps = 19,
                             modifier = Modifier.testTag("paragraph_pause_slider"),
                         )
+                    }
+                }
+            }
+        }
+
+        // 1b. Inteligentna intonacja i dialogi
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                shape = MaterialTheme.shapes.large,
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(
+                            Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Text("Inteligentna intonacja i dialogi", style = MaterialTheme.typography.titleMedium)
+                    }
+                    Text(
+                        "Lokalna analiza emocji, pytań, szeptu, wykrzyknień i dialogów w czasie rzeczywistym za pomocą DSP Sonic (WSOLA).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                "Automatyczna modulacja emocji i intonacji",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Text(
+                                if (state.autoProsodyEnabled) "Aktywna (tempo, wysokość, głośność)" else "Wyłączona (neutralne czytanie)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = state.autoProsodyEnabled,
+                            onCheckedChange = onAutoProsodyEnabledChange,
+                            modifier = Modifier.testTag("auto_prosody_switch"),
+                        )
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "Intensywność ekspresji",
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                "${state.expressionIntensityPercent}%",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        Slider(
+                            value = state.expressionIntensityPercent.toFloat(),
+                            onValueChange = { raw ->
+                                val snapped = ((raw / 5f).roundToInt() * 5).coerceIn(0, 150)
+                                onExpressionIntensityChange(snapped)
+                            },
+                            enabled = state.autoProsodyEnabled,
+                            valueRange = 0f..150f,
+                            steps = 29,
+                            modifier = Modifier.testTag("expression_intensity_slider"),
+                        )
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            "Głos dla dialogów (opcjonalnie)",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        val selectedDialogueLabel = state.dialogueVoiceId
+                            ?.let { id -> localVoices.firstOrNull { it.id == id }?.displayLabel ?: id }
+                            ?: "Ten sam co narrator"
+
+                        ExposedDropdownMenuBox(
+                            expanded = dialogueDropdownExpanded,
+                            onExpandedChange = { dialogueDropdownExpanded = !dialogueDropdownExpanded },
+                        ) {
+                            OutlinedTextField(
+                                value = selectedDialogueLabel,
+                                onValueChange = {},
+                                readOnly = true,
+                                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = dialogueDropdownExpanded) },
+                                modifier = Modifier
+                                    .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                                    .fillMaxWidth()
+                                    .testTag("dialogue_voice_selector"),
+                                shape = MaterialTheme.shapes.medium,
+                            )
+                            ExposedDropdownMenu(
+                                expanded = dialogueDropdownExpanded,
+                                onDismissRequest = { dialogueDropdownExpanded = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Ten sam co narrator") },
+                                    onClick = {
+                                        onSelectDialogueVoice(null)
+                                        dialogueDropdownExpanded = false
+                                    },
+                                    modifier = Modifier.testTag("dialogue_voice_option_same"),
+                                )
+                                localVoices.forEach { voice ->
+                                    DropdownMenuItem(
+                                        text = { Text(voice.displayLabel) },
+                                        onClick = {
+                                            onSelectDialogueVoice(voice.id)
+                                            dialogueDropdownExpanded = false
+                                        },
+                                        modifier = Modifier.testTag("dialogue_voice_option_${voice.id}"),
+                                    )
+                                }
+                            }
+                        }
+
+                        if (localVoices.size <= 1) {
+                            Text(
+                                "Pobierz dodatkowy głos .safetensors z katalogu poniżej, aby przypisać osobny głos do dialogów.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }

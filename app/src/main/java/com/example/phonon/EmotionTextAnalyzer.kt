@@ -1,0 +1,645 @@
+package com.example.phonon
+
+import kotlin.math.max
+import kotlin.math.pow
+
+enum class Emotion {
+    ANGER,
+    SADNESS,
+    WHISPER,
+    JOY,
+    QUESTION,
+    NEUTRAL,
+}
+
+data class ProsodyProfile(
+    val emotion: Emotion = Emotion.NEUTRAL,
+    val speed: Float = 1.0f,
+    val pitch: Float = 1.0f,
+    val volume: Float = 1.0f,
+    val pauseAfterMs: Int = 150,
+)
+
+data class AnalyzedSentence(
+    val text: String,
+    val isDialogue: Boolean,
+    val isHeading: Boolean,
+    val prosody: ProsodyProfile,
+)
+
+/**
+ * Szybki (< 1 ms/zdanie), w pełni lokalny analizator polskiego tekstu, dialogów,
+ * emocji, tagów użytkownika (`[szept]`, `[złość]`, ...) oraz podstawowego SSML
+ * (`<speak>`, `<prosody>`, `<break>`).
+ */
+object EmotionTextAnalyzer {
+    const val DEFAULT_SENTENCE_PAUSE_MS = 150
+    const val DEFAULT_EXPRESSION_INTENSITY_PERCENT = 100
+
+    private val LINE_SPLIT_REGEX = Regex("\\r?\\n+")
+    private val MULTI_SPACE_REGEX = Regex("[ \\t\\u00A0]+")
+    private val SENTENCE_ENDINGS = setOf('.', '!', '?', ':', ';', '…')
+    private val DIALOGUE_OPENERS = setOf('—', '–', '-', '„', '"', '«')
+
+    // Polskie skróty zakończone kropką, które nie powinny kończyć zdania
+    private val POLISH_ABBREVIATIONS = setOf(
+        "np.", "itd.", "itp.", "dr.", "prof.", "mgr.", "inż.", "ul.", "al.", "pl.",
+        "os.", "r.", "w.", "tzn.", "tj.", "ok.", "m.in.", "min.", "pkt.", "ust.",
+        "art.", "poz.", "nr.", "str.", "s.", "red.", "wyd.", "zm.", "ur.", "godz.",
+        "tys.", "mln.", "mld.", "ww.", "jw.", "zob.", "por.", "cd.", "cdn.", "ps.",
+        "tab.", "rys.", "fot.", "ok.", "św.", "gen.", "płk.", "kpt.", "ks.", "bp.",
+    )
+
+    // Jawne tagi użytkownika w nawiasach kwadratowych
+    private val BRACKET_TAG_REGEX = Regex(
+        """\[(złość|zlosc|gniew|krzyk|smutek|refleksja|żal|zal|szept|cicho|tajemnica|radość|radosc|entuzjazm|pytanie|zdziwienie|spokojnie|neutralnie|normalnie)]""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    // Tagi SSML
+    private val SSML_PARAGRAPH_END_REGEX = Regex("""</p\s*>|<br\s*/?>""", RegexOption.IGNORE_CASE)
+    private val SSML_PARAGRAPH_START_REGEX = Regex("""<p(?:\s+[^>]*)?>""", RegexOption.IGNORE_CASE)
+    private val SSML_SENTENCE_TAG_REGEX = Regex("""</?s(?:\s+[^>]*)?>""", RegexOption.IGNORE_CASE)
+    private val SSML_SPEAK_TAG_REGEX = Regex("""</?speak(?:\s+[^>]*)?>""", RegexOption.IGNORE_CASE)
+    private val SSML_BREAK_REGEX = Regex("""<break\b([^>]*)/?>""", RegexOption.IGNORE_CASE)
+    private val SSML_PROSODY_OPEN_REGEX = Regex("""<prosody\b([^>]*)>""", RegexOption.IGNORE_CASE)
+    private val SSML_PROSODY_CLOSE_REGEX = Regex("""</prosody\s*>""", RegexOption.IGNORE_CASE)
+    private val ANY_XML_TAG_REGEX = Regex("""</?[a-zA-Z][a-zA-Z0-9:-]*(?:\s+[^>]*)?/?>""")
+    private val XML_ATTR_REGEX = Regex("""([a-zA-Z0-9_-]+)\s*=\s*["']([^"']*)["']""")
+
+    private const val MARK_BREAK_PREFIX = "\uE001"
+    private const val MARK_PROSODY_PREFIX = "\uE002"
+    private const val MARK_END = "\uE003"
+    private val INTERNAL_MARKER_REGEX = Regex("""[\uE001\uE002][^\uE003]*\uE003""")
+
+    private val ANGER_KEYWORDS = arrayOf(
+        "krzyknął", "krzyknęła", "krzyczał", "krzyczała", "warknął", "warknęła",
+        "wrzasnął", "wrzasnęła", "wrzeszczał", "wściekł", "wściekła", "rozwściecz",
+        "nienawidz", "natychmiast", "przestań", "dość", "cholera", "alarm", "uwaga",
+    )
+
+    private val WHISPER_KEYWORDS = arrayOf(
+        "szepnął", "szepnęła", "wyszeptał", "wyszeptała", "szeptał", "szeptała",
+        "szepcz", "szeptem", "po cichu", "cicho", "cichutko", "sekret", "tajemnic",
+    )
+
+    private val JOY_KEYWORDS = arrayOf(
+        "zaśmiał", "zaśmiała", "uśmiechnął", "uśmiechnęła", "roześmiał", "wspaniale",
+        "świetnie", "cudownie", "brawo", "sukces", "radość", "radośnie", "kocham", "hura",
+    )
+
+    private val SADNESS_KEYWORDS = arrayOf(
+        "westchnął", "westchnęła", "jęknął", "jęknęła", "płakał", "płakała",
+        "szlocha", "smutno", "smutek", "żal", "niestety", "cisza", "samotn",
+        "stracił", "straciła", "umarł", "umarła", "pożegnani", "łza", "łzy",
+    )
+
+    fun baseProfileFor(emotion: Emotion): ProsodyProfile = when (emotion) {
+        Emotion.ANGER -> ProsodyProfile(
+            emotion = Emotion.ANGER,
+            speed = 1.10f,
+            pitch = 1.03f,
+            volume = 1.15f,
+            pauseAfterMs = 250,
+        )
+        Emotion.SADNESS -> ProsodyProfile(
+            emotion = Emotion.SADNESS,
+            speed = 0.88f,
+            pitch = 0.93f,
+            volume = 0.92f,
+            pauseAfterMs = 600,
+        )
+        Emotion.WHISPER -> ProsodyProfile(
+            emotion = Emotion.WHISPER,
+            speed = 0.94f,
+            pitch = 0.97f,
+            volume = 0.60f,
+            pauseAfterMs = 450,
+        )
+        Emotion.JOY -> ProsodyProfile(
+            emotion = Emotion.JOY,
+            speed = 1.07f,
+            pitch = 1.06f,
+            volume = 1.05f,
+            pauseAfterMs = 300,
+        )
+        Emotion.QUESTION -> ProsodyProfile(
+            emotion = Emotion.QUESTION,
+            speed = 1.03f,
+            pitch = 1.05f,
+            volume = 1.00f,
+            pauseAfterMs = 350,
+        )
+        Emotion.NEUTRAL -> ProsodyProfile(
+            emotion = Emotion.NEUTRAL,
+            speed = 1.00f,
+            pitch = 1.00f,
+            volume = 1.00f,
+            pauseAfterMs = DEFAULT_SENTENCE_PAUSE_MS,
+        )
+    }
+
+    fun analyze(
+        rawText: String,
+        headingPauseMs: Int = TextSegmenter.DEFAULT_HEADING_PAUSE_MS,
+        paragraphPauseMs: Int = TextSegmenter.DEFAULT_PARAGRAPH_PAUSE_MS,
+        autoProsodyEnabled: Boolean = true,
+        expressionIntensityPercent: Int = DEFAULT_EXPRESSION_INTENSITY_PERCENT,
+    ): List<AnalyzedSentence> {
+        if (rawText.isBlank()) return emptyList()
+
+        val endsWithNewline = rawText
+            .trimEnd { it == ' ' || it == '\t' }
+            .let { it.endsWith('\n') || it.endsWith('\r') || it.endsWith("</p>", ignoreCase = true) }
+
+        val prepared = preprocessSsmlToInternalMarkers(rawText)
+        val rawParagraphs = prepared
+            .split(LINE_SPLIT_REGEX)
+            .map { it.trim() }
+            .filter { stripAllMarkersAndTags(it).isNotBlank() }
+
+        if (rawParagraphs.isEmpty()) return emptyList()
+
+        val intensity = if (autoProsodyEnabled) {
+            (expressionIntensityPercent.coerceIn(0, 150) / 100f)
+        } else {
+            0f
+        }
+
+        val output = ArrayList<AnalyzedSentence>(rawParagraphs.size * 2)
+
+        for (pIndex in rawParagraphs.indices) {
+            val paragraph = rawParagraphs[pIndex]
+            val isLastParagraph = pIndex == rawParagraphs.lastIndex
+
+            val visibleParagraph = stripAllMarkersAndTags(paragraph).trim()
+            if (visibleParagraph.isEmpty()) continue
+
+            val endsWithPunctuation = visibleParagraph.last() in SENTENCE_ENDINGS
+            val isHeading = !endsWithPunctuation
+
+            val rawSentences = if (isHeading) {
+                listOf(paragraph)
+            } else {
+                splitParagraphIntoSentences(paragraph)
+            }
+
+            // Śledzimy kontekst dialogowy wewnątrz akapitu (np. „Zdanie 1! Zdanie 2.” lub „— Stój! Nie ruszaj się! — krzyknął.”)
+            var activeQuoteOpen = false
+            var activeDashDialogue = false
+
+            for (sIndex in rawSentences.indices) {
+                val rawSentence = rawSentences[sIndex]
+                val isLastSentenceInParagraph = sIndex == rawSentences.lastIndex
+                val isVeryLastSentence = isLastParagraph && isLastSentenceInParagraph
+
+                val extracted = extractSentenceDirectives(rawSentence)
+                var spoken = extracted.cleanText
+                if (spoken.isEmpty()) continue
+
+                if (isHeading && isLastSentenceInParagraph && spoken.last() !in SENTENCE_ENDINGS) {
+                    spoken = "$spoken."
+                }
+
+                val firstVisible = spoken.first()
+                val startsWithDialogue = firstVisible in DIALOGUE_OPENERS
+                val isDialogue = startsWithDialogue || activeQuoteOpen || activeDashDialogue
+
+                // Aktualizacja stanu dialogowego dla kolejnego zdania w tym samym akapicie
+                if (firstVisible == '—' || firstVisible == '–' || firstVisible == '-') {
+                    activeDashDialogue = !containsClosingInquit(spoken)
+                } else if (activeDashDialogue && containsClosingInquit(spoken)) {
+                    activeDashDialogue = false
+                }
+                val openingQuotes = spoken.count { it == '„' }
+                val closingQuotes = spoken.count { it == '”' }
+                val asciiQuotes = spoken.count { it == '"' }
+                if (openingQuotes > closingQuotes) {
+                    activeQuoteOpen = true
+                } else if (closingQuotes > 0) {
+                    activeQuoteOpen = false
+                } else if (asciiQuotes % 2 == 1) {
+                    activeQuoteOpen = !activeQuoteOpen
+                }
+
+                val emotion = if (autoProsodyEnabled) {
+                    extracted.explicitEmotion ?: classifyEmotion(spoken)
+                } else {
+                    Emotion.NEUTRAL
+                }
+
+                val base = baseProfileFor(emotion)
+                val scaledSpeed = (1.0f + (base.speed - 1.0f) * intensity).coerceIn(0.60f, 1.75f)
+                val scaledPitch = (1.0f + (base.pitch - 1.0f) * intensity).coerceIn(0.65f, 1.50f)
+                val scaledVolume = (1.0f + (base.volume - 1.0f) * intensity).coerceIn(0.25f, 1.50f)
+
+                val finalSpeed = (scaledSpeed * extracted.ssmlRateMultiplier).coerceIn(0.50f, 2.00f)
+                val finalPitch = (scaledPitch * extracted.ssmlPitchMultiplier).coerceIn(0.50f, 1.75f)
+                val finalVolume = (scaledVolume * extracted.ssmlVolumeMultiplier).coerceIn(0.10f, 2.00f)
+
+                val basePauseMs = when {
+                    isVeryLastSentence && !endsWithNewline -> 0
+                    isHeading && isLastSentenceInParagraph -> headingPauseMs.coerceAtLeast(0)
+                    isLastSentenceInParagraph -> {
+                        val pPause = paragraphPauseMs.coerceAtLeast(0)
+                        if (emotion == Emotion.NEUTRAL) pPause else max(base.pauseAfterMs, pPause)
+                    }
+                    else -> base.pauseAfterMs
+                }
+
+                val finalPauseMs = extracted.ssmlBreakMs ?: basePauseMs
+
+                output += AnalyzedSentence(
+                    text = spoken,
+                    isDialogue = isDialogue,
+                    isHeading = isHeading && isLastSentenceInParagraph,
+                    prosody = ProsodyProfile(
+                        emotion = emotion,
+                        speed = finalSpeed,
+                        pitch = finalPitch,
+                        volume = finalVolume,
+                        pauseAfterMs = finalPauseMs,
+                    ),
+                )
+            }
+        }
+
+        return output
+    }
+
+    private fun preprocessSsmlToInternalMarkers(input: String): String {
+        var text = SSML_SPEAK_TAG_REGEX.replace(input, "")
+        text = SSML_PARAGRAPH_START_REGEX.replace(text, "")
+        text = SSML_PARAGRAPH_END_REGEX.replace(text, "\n")
+        text = SSML_SENTENCE_TAG_REGEX.replace(text, " ")
+
+        text = SSML_BREAK_REGEX.replace(text) { match ->
+            val attrs = parseAttributes(match.groupValues[1])
+            val ms = parseBreakMs(attrs["time"], attrs["strength"])
+            "$MARK_BREAK_PREFIX$ms$MARK_END"
+        }
+
+        text = SSML_PROSODY_OPEN_REGEX.replace(text) { match ->
+            val attrs = parseAttributes(match.groupValues[1])
+            val rate = parseSsmlRate(attrs["rate"])
+            val pitch = parseSsmlPitch(attrs["pitch"])
+            val volume = parseSsmlVolume(attrs["volume"])
+            "$MARK_PROSODY_PREFIX$rate,$pitch,$volume$MARK_END"
+        }
+        text = SSML_PROSODY_CLOSE_REGEX.replace(text, "")
+
+        // Usuń pozostałe nieobsługiwane znaczniki SSML/XML (<emphasis>, <say-as>, itp.)
+        text = ANY_XML_TAG_REGEX.replace(text, "")
+        return text
+    }
+
+    private fun stripAllMarkersAndTags(text: String): String {
+        var cleaned = INTERNAL_MARKER_REGEX.replace(text, "")
+        cleaned = BRACKET_TAG_REGEX.replace(cleaned, "")
+        cleaned = ANY_XML_TAG_REGEX.replace(cleaned, "")
+        return MULTI_SPACE_REGEX.replace(cleaned, " ").trim()
+    }
+
+    private data class SentenceDirectives(
+        val cleanText: String,
+        val explicitEmotion: Emotion?,
+        val ssmlBreakMs: Int?,
+        val ssmlRateMultiplier: Float,
+        val ssmlPitchMultiplier: Float,
+        val ssmlVolumeMultiplier: Float,
+    )
+
+    private fun extractSentenceDirectives(rawSentence: String): SentenceDirectives {
+        var explicitEmotion: Emotion? = null
+        var breakMs: Int? = null
+        var rateMult = 1.0f
+        var pitchMult = 1.0f
+        var volumeMult = 1.0f
+
+        var working = BRACKET_TAG_REGEX.replace(rawSentence) { match ->
+            explicitEmotion = mapBracketTagToEmotion(match.groupValues[1])
+            " "
+        }
+
+        working = INTERNAL_MARKER_REGEX.replace(working) { match ->
+            val token = match.value
+            when {
+                token.startsWith(MARK_BREAK_PREFIX) -> {
+                    val ms = token.removePrefix(MARK_BREAK_PREFIX).removeSuffix(MARK_END).toIntOrNull()
+                    if (ms != null) breakMs = ms
+                }
+                token.startsWith(MARK_PROSODY_PREFIX) -> {
+                    val parts = token.removePrefix(MARK_PROSODY_PREFIX).removeSuffix(MARK_END).split(',')
+                    if (parts.size == 3) {
+                        rateMult *= parts[0].toFloatOrNull() ?: 1.0f
+                        pitchMult *= parts[1].toFloatOrNull() ?: 1.0f
+                        volumeMult *= parts[2].toFloatOrNull() ?: 1.0f
+                    }
+                }
+            }
+            " "
+        }
+
+        val normalized = MULTI_SPACE_REGEX.replace(working, " ").trim()
+        return SentenceDirectives(
+            cleanText = normalized,
+            explicitEmotion = explicitEmotion,
+            ssmlBreakMs = breakMs,
+            ssmlRateMultiplier = rateMult,
+            ssmlPitchMultiplier = pitchMult,
+            ssmlVolumeMultiplier = volumeMult,
+        )
+    }
+
+    private fun splitParagraphIntoSentences(paragraph: String): List<String> {
+        val result = ArrayList<String>()
+        val len = paragraph.length
+        var start = 0
+        var i = 0
+
+        while (i < len) {
+            val ch = paragraph[i]
+
+            // Rozdziel na znaczniku <break>, jeśli po nim jest jeszcze tekst
+            if (ch == '\uE001') {
+                val endMarker = paragraph.indexOf(MARK_END, i)
+                if (endMarker != -1) {
+                    val afterMarker = endMarker + 1
+                    val nextVisibleIdx = skipSpaces(paragraph, afterMarker)
+                    if (nextVisibleIdx < len && start < afterMarker) {
+                        val segment = paragraph.substring(start, afterMarker).trim()
+                        if (stripAllMarkersAndTags(segment).isNotEmpty()) {
+                            result += segment
+                        }
+                        start = nextVisibleIdx
+                        i = nextVisibleIdx
+                        continue
+                    }
+                    i = afterMarker
+                    continue
+                }
+            }
+
+            if (ch == '.' || ch == '!' || ch == '?' || ch == '…') {
+                var endIdx = i
+                // Wchłoń serię znaków interpunkcyjnych (np. "...", "?!", "!!") oraz zamykające cudzysłowy
+                while (endIdx + 1 < len && paragraph[endIdx + 1] in charArrayOf('.', '!', '?', '…', '”', '"', ')', ']')) {
+                    endIdx++
+                }
+                // Wchłoń ewentualny znacznik <break> stojący po końcu zdania (także po spacji)
+                val maybeBreakIdx = skipSpaces(paragraph, endIdx + 1)
+                if (maybeBreakIdx < len && paragraph[maybeBreakIdx] == '\uE001') {
+                    val mEnd = paragraph.indexOf(MARK_END, maybeBreakIdx)
+                    if (mEnd != -1) endIdx = mEnd
+                }
+
+                val isEllipsis = (i < endIdx && paragraph[i] == '.' && paragraph[i + 1] == '.') || ch == '…'
+                val nextVisibleIdx = skipSpaces(paragraph, endIdx + 1)
+
+                if (nextVisibleIdx < len && shouldSplitSentence(paragraph, i, endIdx, nextVisibleIdx, isEllipsis)) {
+                    val segment = paragraph.substring(start, endIdx + 1).trim()
+                    if (stripAllMarkersAndTags(segment).isNotEmpty()) {
+                        result += segment
+                    }
+                    start = nextVisibleIdx
+                    i = nextVisibleIdx
+                    continue
+                }
+                i = endIdx + 1
+                continue
+            }
+            i++
+        }
+
+        if (start < len) {
+            val tail = paragraph.substring(start).trim()
+            if (stripAllMarkersAndTags(tail).isNotEmpty()) {
+                result += tail
+            }
+        }
+        return result
+    }
+
+    private fun shouldSplitSentence(
+        text: String,
+        punctStart: Int,
+        punctEnd: Int,
+        nextVisibleIdx: Int,
+        isEllipsis: Boolean,
+    ): Boolean {
+        // Wymagaj białego znaku pomiędzy końcem zdania a początkiem następnego (lub znacznika <break>)
+        val hasBreakBetween = text.substring(punctStart, punctEnd + 1).contains(MARK_BREAK_PREFIX)
+        if (!hasBreakBetween && punctEnd + 1 == nextVisibleIdx) return false
+
+        val punctChar = text[punctStart]
+        val nextChar = text[nextVisibleIdx]
+
+        // Nie dziel liczb dziesiętnych (np. 3.14) ani adresów/skrótów bez spacji
+        if (punctChar == '.' && !isEllipsis) {
+            if (punctStart > 0 && text[punctStart - 1].isDigit() && nextChar.isDigit()) return false
+
+            // Wyciągnij słowo kończące się kropką
+            var wordStart = punctStart - 1
+            while (wordStart >= 0 && (text[wordStart].isLetterOrDigit() || text[wordStart] == '.')) {
+                wordStart--
+            }
+            val token = text.substring(wordStart + 1, punctStart + 1).lowercase()
+            if (token in POLISH_ABBREVIATIONS) return false
+
+            // Pojedynczy inicjał wielką literą (np. "J. Kowalski")
+            if (token.length == 2 && text[wordStart + 1].isUpperCase() && token[1] == '.') return false
+        }
+
+        // Nie dziel przed polskim inquitem dialogowym typu "— krzyknął strażnik" / "— szepnęła cicho"
+        if (nextChar == '—' || nextChar == '–' || nextChar == '-') {
+            val afterDashIdx = skipSpaces(text, nextVisibleIdx + 1)
+            if (afterDashIdx < text.length && text[afterDashIdx].isLowerCase()) {
+                return false
+            }
+        }
+
+        // Przy wielokropku nie dziel przed słowem pisanym małą literą (kontynuacja myśli)
+        if (isEllipsis && nextChar.isLowerCase()) {
+            return false
+        }
+
+        // Podziel jeśli kolejne zdanie zaczyna się wielką literą, otwarciem dialogu, cyfrą lub tagiem
+        return nextChar.isUpperCase() ||
+            nextChar in DIALOGUE_OPENERS ||
+            nextChar == '[' ||
+            nextChar == '\uE002' ||
+            nextChar.isDigit()
+    }
+
+    private fun skipSpaces(text: String, fromIndex: Int): Int {
+        var idx = fromIndex
+        while (idx < text.length && text[idx].isWhitespace()) {
+            idx++
+        }
+        return idx
+    }
+
+    private fun containsClosingInquit(sentence: String): Boolean {
+        // Sprawdź wzorzec typu "— krzyknął..." w środku/końcu zdania
+        val idx = sentence.indexOfAny(charArrayOf('—', '–'), startIndex = 1)
+        if (idx < 0) return false
+        val after = skipSpaces(sentence, idx + 1)
+        return after < sentence.length && sentence[after].isLowerCase()
+    }
+
+    fun classifyEmotion(sentence: String): Emotion {
+        val lower = sentence.lowercase()
+
+        // 1. Słowa kluczowe (inquit i silne leksemy emocjonalne mają pierwszeństwo nad samą interpunkcją)
+        if (ANGER_KEYWORDS.any { containsWordStem(lower, it) }) return Emotion.ANGER
+        if (WHISPER_KEYWORDS.any { containsWordStem(lower, it) }) return Emotion.WHISPER
+        if (JOY_KEYWORDS.any { containsWordStem(lower, it) }) return Emotion.JOY
+        if (SADNESS_KEYWORDS.any { containsWordStem(lower, it) }) return Emotion.SADNESS
+
+        // 2. Reguły interpunkcyjne i wielkie litery
+        val trimmed = sentence.trimEnd { it == ' ' || it == '”' || it == '"' || it == ')' }
+        if (trimmed.endsWith("?!") || trimmed.endsWith("!?") || trimmed.endsWith('?')) {
+            return Emotion.QUESTION
+        }
+        if ('!' in sentence || hasAllCapsWord(sentence)) {
+            return Emotion.ANGER
+        }
+        if ("..." in sentence || '…' in sentence) {
+            return Emotion.SADNESS
+        }
+        return Emotion.NEUTRAL
+    }
+
+    private fun containsWordStem(lowerText: String, stem: String): Boolean {
+        var from = 0
+        while (true) {
+            val idx = lowerText.indexOf(stem, from)
+            if (idx < 0) return false
+            val beforeOk = idx == 0 || !lowerText[idx - 1].isLetter()
+            if (beforeOk) return true
+            from = idx + 1
+        }
+    }
+
+    private fun hasAllCapsWord(sentence: String): Boolean {
+        var len = 0
+        var i = 0
+        while (i <= sentence.length) {
+            val ch = if (i < sentence.length) sentence[i] else ' '
+            if (ch.isLetter()) {
+                len = if (ch.isUpperCase() && len >= 0) len + 1 else -1
+            } else {
+                if (len >= 4) return true
+                len = 0
+            }
+            i++
+        }
+        return false
+    }
+
+    private fun mapBracketTagToEmotion(tag: String): Emotion = when (tag.lowercase()) {
+        "złość", "zlosc", "gniew", "krzyk" -> Emotion.ANGER
+        "smutek", "refleksja", "żal", "zal" -> Emotion.SADNESS
+        "szept", "cicho", "tajemnica" -> Emotion.WHISPER
+        "radość", "radosc", "entuzjazm" -> Emotion.JOY
+        "pytanie", "zdziwienie" -> Emotion.QUESTION
+        else -> Emotion.NEUTRAL
+    }
+
+    private fun parseAttributes(rawAttrs: String): Map<String, String> {
+        if (rawAttrs.isBlank()) return emptyMap()
+        val map = HashMap<String, String>(4)
+        for (match in XML_ATTR_REGEX.findAll(rawAttrs)) {
+            map[match.groupValues[1].lowercase()] = match.groupValues[2].trim()
+        }
+        return map
+    }
+
+    private fun parseBreakMs(time: String?, strength: String?): Int {
+        if (!time.isNullOrBlank()) {
+            val t = time.lowercase().trim()
+            return when {
+                t.endsWith("ms") -> t.removeSuffix("ms").toDoubleOrNull()?.toInt()?.coerceIn(0, 5000) ?: 350
+                t.endsWith("s") -> ((t.removeSuffix("s").toDoubleOrNull() ?: 0.35) * 1000).toInt().coerceIn(0, 5000)
+                else -> t.toIntOrNull()?.coerceIn(0, 5000) ?: 350
+            }
+        }
+        return when (strength?.lowercase()) {
+            "none" -> 0
+            "x-weak" -> 100
+            "weak" -> 200
+            "medium" -> 350
+            "strong" -> 600
+            "x-strong" -> 900
+            else -> 350
+        }
+    }
+
+    private fun parseSsmlRate(raw: String?): Float {
+        if (raw.isNullOrBlank()) return 1.0f
+        val v = raw.lowercase().trim()
+        return when (v) {
+            "x-slow" -> 0.75f
+            "slow" -> 0.88f
+            "medium" -> 1.0f
+            "fast" -> 1.12f
+            "x-fast" -> 1.25f
+            else -> if (v.endsWith("%")) {
+                val pct = v.removeSuffix("%").toFloatOrNull() ?: 100f
+                val factor = if (v.startsWith("+") || v.startsWith("-")) 1f + pct / 100f else pct / 100f
+                factor.coerceIn(0.5f, 2.0f)
+            } else {
+                v.toFloatOrNull()?.coerceIn(0.5f, 2.0f) ?: 1.0f
+            }
+        }
+    }
+
+    private fun parseSsmlPitch(raw: String?): Float {
+        if (raw.isNullOrBlank()) return 1.0f
+        val v = raw.lowercase().trim()
+        return when (v) {
+            "x-low" -> 0.85f
+            "low" -> 0.92f
+            "medium" -> 1.0f
+            "high" -> 1.08f
+            "x-high" -> 1.16f
+            else -> when {
+                v.endsWith("st") -> {
+                    val semi = v.removeSuffix("st").toDoubleOrNull() ?: 0.0
+                    2.0.pow(semi / 12.0).toFloat().coerceIn(0.5f, 1.8f)
+                }
+                v.endsWith("%") -> {
+                    val pct = v.removeSuffix("%").toFloatOrNull() ?: 0f
+                    val factor = if (v.startsWith("+") || v.startsWith("-")) 1f + pct / 100f else pct / 100f
+                    factor.coerceIn(0.5f, 1.8f)
+                }
+                else -> v.toFloatOrNull()?.coerceIn(0.5f, 1.8f) ?: 1.0f
+            }
+        }
+    }
+
+    private fun parseSsmlVolume(raw: String?): Float {
+        if (raw.isNullOrBlank()) return 1.0f
+        val v = raw.lowercase().trim()
+        return when (v) {
+            "silent" -> 0.0f
+            "x-soft" -> 0.45f
+            "soft" -> 0.65f
+            "medium" -> 1.0f
+            "loud" -> 1.18f
+            "x-loud" -> 1.32f
+            else -> when {
+                v.endsWith("db") -> {
+                    val db = v.removeSuffix("db").toDoubleOrNull() ?: 0.0
+                    10.0.pow(db / 20.0).toFloat().coerceIn(0.1f, 2.0f)
+                }
+                v.endsWith("%") -> {
+                    val pct = v.removeSuffix("%").toFloatOrNull() ?: 100f
+                    val factor = if (v.startsWith("+") || v.startsWith("-")) 1f + pct / 100f else pct / 100f
+                    factor.coerceIn(0.1f, 2.0f)
+                }
+                else -> v.toFloatOrNull()?.coerceIn(0.1f, 2.0f) ?: 1.0f
+            }
+        }
+    }
+}

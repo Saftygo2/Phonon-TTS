@@ -62,6 +62,8 @@ object PhononEngineManager {
     private var loadedModelDir: File? = null
     private var loadedMetadata: ModelMetadata? = null
     private var loadedTts: PhononTTS? = null
+    private var loadedLanguageIso1: String? = null
+    private var loadedVoiceName: String? = null
 
     private val _loadState = MutableStateFlow<EngineLoadState>(EngineLoadState.Idle)
     val loadState: StateFlow<EngineLoadState> = _loadState.asStateFlow()
@@ -172,6 +174,8 @@ object PhononEngineManager {
         loadedModelId = null
         loadedModelDir = null
         loadedMetadata = null
+        loadedLanguageIso1 = null
+        loadedVoiceName = null
 
         if (!isModelComplete(modelDir)) {
             val msg = "Model w folderze ${modelDir.name} jest niekompletny."
@@ -188,6 +192,7 @@ object PhononEngineManager {
         loadedModelId = modelId
         loadedModelDir = modelDir
         loadedMetadata = meta
+        loadedLanguageIso1 = initialLang
 
         return EngineLoadState.Ready(
             modelId = modelId,
@@ -230,6 +235,8 @@ object PhononEngineManager {
                 loadedModelId = null
                 loadedModelDir = null
                 loadedMetadata = null
+                loadedLanguageIso1 = null
+                loadedVoiceName = null
                 _loadState.value = EngineLoadState.Idle
             }
             done.complete(Unit)
@@ -241,9 +248,33 @@ object PhononEngineManager {
         activeCancelFlag?.set(true)
     }
 
+    private fun resolveVoiceName(requestedVoice: String?, availableVoices: List<String>): String? = when {
+        !requestedVoice.isNullOrBlank() && requestedVoice in availableVoices -> requestedVoice
+        "default" in availableVoices -> "default"
+        else -> availableVoices.firstOrNull()
+    }
+
+    private fun applyLanguageAndVoiceOnFfiThread(
+        tts: PhononTTS,
+        availableVoices: List<String>,
+        languageIso1: String,
+        requestedVoice: String?,
+    ) {
+        if (loadedLanguageIso1 != languageIso1) {
+            tts.setLanguage(languageIso1)
+            loadedLanguageIso1 = languageIso1
+        }
+        val resolvedVoice = resolveVoiceName(requestedVoice, availableVoices)
+        if (resolvedVoice != null && loadedVoiceName != resolvedVoice) {
+            tts.setVoice(resolvedVoice)
+            loadedVoiceName = resolvedVoice
+        }
+    }
+
     /**
-     * Syntetyzuje pojedynczy segment tekstu na jednowątkowym executorze FFI,
-     * przekazując przetworzone próbki PCM16 do [onPcm16].
+     * Syntetyzuje pojedyncze zdanie na jednowątkowym executorze FFI (włącznie ze zmianą
+     * głosu `.safetensors` bez przeładowywania modelu GGUF), przetwarza audio w czasie
+     * rzeczywistym przez [SonicAudioProcessor] i przekazuje bajty PCM16 do [onPcm16].
      */
     fun synthesizeSegmentBlocking(
         modelId: String,
@@ -251,10 +282,11 @@ object PhononEngineManager {
         languageIso1: String,
         voiceName: String?,
         segmentText: String,
-        speechRatePercent: Int,
-        pitchPercent: Int,
+        speedFactor: Float,
+        pitchFactor: Float,
+        volumeFactor: Float,
         cancelToken: AtomicBoolean,
-        onPcm16: (ByteArray) -> Boolean,
+        onPcm16: (bytes: ByteArray, byteCount: Int) -> Boolean,
     ): SynthesisMetrics {
         activeCancelFlag = cancelToken
         val future = ffiExecutor.submit<SynthesisMetrics> {
@@ -264,34 +296,27 @@ object PhononEngineManager {
                 return@submit SynthesisMetrics(0.0, 0.0, 0.0, 0.0, ready.sampleRate)
             }
 
-            tts.setLanguage(languageIso1)
-            val resolvedVoice = when {
-                !voiceName.isNullOrBlank() && voiceName in ready.voices -> voiceName
-                "default" in ready.voices -> "default"
-                else -> ready.voices.firstOrNull()
-            }
-            if (resolvedVoice != null) {
-                tts.setVoice(resolvedVoice)
-            }
+            applyLanguageAndVoiceOnFfiThread(tts, ready.voices, languageIso1, voiceName)
 
-            val dsp = AudioDsp(speechRatePercent, pitchPercent)
+            val sonic = SonicAudioProcessor(
+                sampleRate = ready.sampleRate,
+                speed = speedFactor,
+                pitch = pitchFactor,
+                volume = volumeFactor,
+            )
             var deliveredSamples = 0L
             val result = tts.speak(segmentText) { rawPcm ->
                 if (cancelToken.get()) return@speak false
-                val processed = dsp.process(rawPcm)
-                if (processed.isNotEmpty()) {
-                    deliveredSamples += processed.size
-                    val bytes = AudioDsp.floatToPcm16(processed)
-                    if (!onPcm16(bytes)) return@speak false
+                sonic.processFloatToPcm16(rawPcm) { bytes, byteCount ->
+                    deliveredSamples += byteCount / 2
+                    !cancelToken.get() && onPcm16(bytes, byteCount)
                 }
-                !cancelToken.get()
             }
 
             if (!cancelToken.get()) {
-                val tail = dsp.flush()
-                if (tail.isNotEmpty()) {
-                    deliveredSamples += tail.size
-                    onPcm16(AudioDsp.floatToPcm16(tail))
+                sonic.flushToPcm16 { bytes, byteCount ->
+                    deliveredSamples += byteCount / 2
+                    !cancelToken.get() && onPcm16(bytes, byteCount)
                 }
             }
 
@@ -319,19 +344,23 @@ object PhononEngineManager {
     }
 
     /**
-     * Syntetyzuje i odtwarza tekst podzielony na segmenty (z dopisaniem kropki do nagłówków
-     * i wstrzyknięciem buforów ciszy PCM) bezpośrednio przez [AudioTrack] dla podglądu w aplikacji.
+     * Syntetyzuje i odtwarza tekst podzielony na zdania przez [EmotionTextAnalyzer]
+     * z dynamiczną zmianą głosu dialogowego, modulacją prosodii w [SonicAudioProcessor]
+     * i buforami ciszy PCM bezpośrednio przez [AudioTrack].
      */
     suspend fun playPreview(
         modelId: String,
         modelDir: File,
         languageIso1: String,
         voiceName: String?,
+        dialogueVoiceName: String? = null,
         text: String,
         speechRatePercent: Int = 100,
         pitchPercent: Int = 100,
         headingPauseMs: Int = TextSegmenter.DEFAULT_HEADING_PAUSE_MS,
         paragraphPauseMs: Int = TextSegmenter.DEFAULT_PARAGRAPH_PAUSE_MS,
+        autoProsodyEnabled: Boolean = true,
+        expressionIntensityPercent: Int = EmotionTextAnalyzer.DEFAULT_EXPRESSION_INTENSITY_PERCENT,
         cancelToken: AtomicBoolean,
     ): SynthesisMetrics {
         activeCancelFlag = cancelToken
@@ -342,17 +371,17 @@ object PhononEngineManager {
                 val ready = loadOnFfiThread(modelId, modelDir)
                 val tts = loadedTts!!
                 val sampleRate = ready.sampleRate
-                val segments = TextSegmenter.segment(text, headingPauseMs, paragraphPauseMs)
+                val sentences = EmotionTextAnalyzer.analyze(
+                    rawText = text,
+                    headingPauseMs = headingPauseMs,
+                    paragraphPauseMs = paragraphPauseMs,
+                    autoProsodyEnabled = autoProsodyEnabled,
+                    expressionIntensityPercent = expressionIntensityPercent,
+                )
 
-                tts.setLanguage(languageIso1)
-                val resolvedVoice = when {
-                    !voiceName.isNullOrBlank() && voiceName in ready.voices -> voiceName
-                    "default" in ready.voices -> "default"
-                    else -> ready.voices.firstOrNull()
-                }
-                if (resolvedVoice != null) {
-                    tts.setVoice(resolvedVoice)
-                }
+                val narratorVoice = resolveVoiceName(voiceName, ready.voices)
+                val dialogueVoice = dialogueVoiceName
+                    ?.takeIf { it.isNotBlank() && it in ready.voices }
 
                 val minBuf = AudioTrack.getMinBufferSize(
                     sampleRate,
@@ -360,7 +389,7 @@ object PhononEngineManager {
                     AudioFormat.ENCODING_PCM_16BIT,
                 ).coerceAtLeast(sampleRate / 5 * 2)
 
-                track = AudioTrack.Builder()
+                val audioTrack = AudioTrack.Builder()
                     .setAudioAttributes(
                         AudioAttributes.Builder()
                             .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -378,27 +407,40 @@ object PhononEngineManager {
                     .setTransferMode(AudioTrack.MODE_STREAM)
                     .build()
 
-                track?.play()
+                track = audioTrack
+                audioTrack.play()
+
+                val baseSpeed = (speechRatePercent / 100f).coerceIn(0.25f, 4.0f)
+                val basePitch = (pitchPercent / 100f).coerceIn(0.25f, 4.0f)
 
                 var firstTtfaMs: Double? = null
                 var totalSynthMs = 0.0
                 var speechSamples = 0L
                 var silenceSamples = 0L
 
-                for (segment in segments) {
+                for (sentence in sentences) {
                     if (cancelToken.get()) break
 
-                    val dsp = AudioDsp(speechRatePercent, pitchPercent)
-                    val result = tts.speak(segment.text) { rawPcm ->
+                    val targetVoice = if (sentence.isDialogue && dialogueVoice != null) {
+                        dialogueVoice
+                    } else {
+                        narratorVoice
+                    }
+                    applyLanguageAndVoiceOnFfiThread(tts, ready.voices, languageIso1, targetVoice)
+
+                    val sonic = SonicAudioProcessor(
+                        sampleRate = sampleRate,
+                        speed = (baseSpeed * sentence.prosody.speed).coerceIn(0.25f, 4.0f),
+                        pitch = (basePitch * sentence.prosody.pitch).coerceIn(0.25f, 4.0f),
+                        volume = sentence.prosody.volume,
+                    )
+
+                    val result = tts.speak(sentence.text) { rawPcm ->
                         if (cancelToken.get()) return@speak false
-                        val processed = dsp.process(rawPcm)
-                        if (processed.isNotEmpty()) {
-                            speechSamples += processed.size
-                            val bytes = AudioDsp.floatToPcm16(processed)
-                            val written = writeAllToTrack(track, bytes, cancelToken)
-                            if (!written) return@speak false
+                        sonic.processFloatToPcm16(rawPcm) { bytes, byteCount ->
+                            speechSamples += byteCount / 2
+                            writeAllToTrack(audioTrack, bytes, byteCount, cancelToken)
                         }
-                        !cancelToken.get()
                     }
 
                     if (firstTtfaMs == null && result.ttfaMs > 0.0) {
@@ -408,20 +450,17 @@ object PhononEngineManager {
 
                     if (cancelToken.get()) break
 
-                    val tail = dsp.flush()
-                    if (tail.isNotEmpty()) {
-                        speechSamples += tail.size
-                        val bytes = AudioDsp.floatToPcm16(tail)
-                        if (!writeAllToTrack(track, bytes, cancelToken)) break
+                    val flushedOk = sonic.flushToPcm16 { bytes, byteCount ->
+                        speechSamples += byteCount / 2
+                        writeAllToTrack(audioTrack, bytes, byteCount, cancelToken)
                     }
+                    if (!flushedOk || cancelToken.get()) break
 
-                    if (cancelToken.get()) break
-
-                    if (segment.pauseAfterMs > 0) {
-                        val silenceBytes = TextSegmenter.buildSilencePcm16(sampleRate, segment.pauseAfterMs)
+                    if (sentence.prosody.pauseAfterMs > 0) {
+                        val silenceBytes = TextSegmenter.buildSilencePcm16(sampleRate, sentence.prosody.pauseAfterMs)
                         if (silenceBytes.isNotEmpty()) {
                             silenceSamples += silenceBytes.size / 2
-                            if (!writeAllToTrack(track, silenceBytes, cancelToken)) break
+                            if (!writeAllToTrack(audioTrack, silenceBytes, silenceBytes.size, cancelToken)) break
                         }
                     }
                 }
@@ -462,14 +501,15 @@ object PhononEngineManager {
     private fun writeAllToTrack(
         track: AudioTrack?,
         bytes: ByteArray,
+        byteCount: Int,
         cancelToken: AtomicBoolean,
     ): Boolean {
         val t = track ?: return false
         var offset = 0
         val chunkLimit = 16384
-        while (offset < bytes.size) {
+        while (offset < byteCount) {
             if (cancelToken.get()) return false
-            val len = minOf(chunkLimit, bytes.size - offset)
+            val len = minOf(chunkLimit, byteCount - offset)
             val written = t.write(bytes, offset, len, AudioTrack.WRITE_BLOCKING)
             if (written < 0) return false
             offset += written

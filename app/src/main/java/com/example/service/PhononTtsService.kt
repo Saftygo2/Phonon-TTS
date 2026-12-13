@@ -10,6 +10,7 @@ import android.util.Log
 import com.example.data.InstalledModel
 import com.example.data.ModelRepository
 import com.example.data.SettingsStore
+import com.example.phonon.EmotionTextAnalyzer
 import com.example.phonon.LanguageCatalog
 import com.example.phonon.PhononEngineManager
 import com.example.phonon.TextSegmenter
@@ -127,7 +128,7 @@ class PhononTtsService : TextToSpeechService() {
             ?: if (DEFAULT_SPEAKER in model.voices) DEFAULT_SPEAKER else model.voices.firstOrNull()
 
         val parsedFromVoice = parseVoiceName(request.voiceName, model)
-        val (langIso1, speaker) = when {
+        val (langIso1, narratorSpeaker) = when {
             parsedFromVoice != null -> parsedFromVoice
             else -> {
                 val lang = LanguageCatalog.toIso1(request.language)
@@ -142,21 +143,26 @@ class PhononTtsService : TextToSpeechService() {
             }
         }
 
+        val dialogueSpeaker = prefs.dialogueVoiceByModel[model.id]
+            ?.takeIf { it.isNotBlank() && it in model.voices }
+
         val text = request.charSequenceText?.toString().orEmpty()
-        val speechRate = request.speechRate.takeIf { it > 0 } ?: 100
-        val pitch = request.pitch.takeIf { it > 0 } ?: 100
+        val systemRate = (request.speechRate.takeIf { it > 0 } ?: 100) / 100f
+        val systemPitch = (request.pitch.takeIf { it > 0 } ?: 100) / 100f
         val sampleRate = model.sampleRate.takeIf { it > 0 } ?: PhononEngineManager.DEFAULT_SAMPLE_RATE
 
         if (callback.start(sampleRate, AudioFormat.ENCODING_PCM_16BIT, 1) != TextToSpeech.SUCCESS) {
             return
         }
 
-        val segments = TextSegmenter.segment(
+        val sentences = EmotionTextAnalyzer.analyze(
             rawText = text,
             headingPauseMs = prefs.headingPauseMs,
             paragraphPauseMs = prefs.paragraphPauseMs,
+            autoProsodyEnabled = prefs.autoProsodyEnabled,
+            expressionIntensityPercent = prefs.expressionIntensityPercent,
         )
-        if (segments.isEmpty()) {
+        if (sentences.isEmpty()) {
             callback.done()
             return
         }
@@ -164,29 +170,38 @@ class PhononTtsService : TextToSpeechService() {
         val maxBuffer = callback.maxBufferSize.coerceAtLeast(1024)
 
         try {
-            for (segment in segments) {
+            for (sentence in sentences) {
                 if (isStopped || cancelToken.get()) break
+
+                val targetSpeaker = if (sentence.isDialogue && dialogueSpeaker != null) {
+                    dialogueSpeaker
+                } else {
+                    narratorSpeaker
+                }
+                val effectiveSpeed = (systemRate * sentence.prosody.speed).coerceIn(0.25f, 4.0f)
+                val effectivePitch = (systemPitch * sentence.prosody.pitch).coerceIn(0.25f, 4.0f)
 
                 PhononEngineManager.synthesizeSegmentBlocking(
                     modelId = model.id,
                     modelDir = model.dir,
                     languageIso1 = langIso1,
-                    voiceName = speaker,
-                    segmentText = segment.text,
-                    speechRatePercent = speechRate,
-                    pitchPercent = pitch,
+                    voiceName = targetSpeaker,
+                    segmentText = sentence.text,
+                    speedFactor = effectiveSpeed,
+                    pitchFactor = effectivePitch,
+                    volumeFactor = sentence.prosody.volume,
                     cancelToken = cancelToken,
-                    onPcm16 = { bytes ->
-                        !isStopped && sendBufferToCallback(callback, bytes, maxBuffer, cancelToken)
+                    onPcm16 = { bytes, byteCount ->
+                        !isStopped && sendBufferToCallback(callback, bytes, byteCount, maxBuffer, cancelToken)
                     },
                 )
 
                 if (isStopped || cancelToken.get()) break
 
-                if (segment.pauseAfterMs > 0) {
-                    val silenceBytes = TextSegmenter.buildSilencePcm16(sampleRate, segment.pauseAfterMs)
+                if (sentence.prosody.pauseAfterMs > 0) {
+                    val silenceBytes = TextSegmenter.buildSilencePcm16(sampleRate, sentence.prosody.pauseAfterMs)
                     if (silenceBytes.isNotEmpty() &&
-                        !sendBufferToCallback(callback, silenceBytes, maxBuffer, cancelToken)
+                        !sendBufferToCallback(callback, silenceBytes, silenceBytes.size, maxBuffer, cancelToken)
                     ) {
                         break
                     }
@@ -206,13 +221,14 @@ class PhononTtsService : TextToSpeechService() {
     private fun sendBufferToCallback(
         callback: SynthesisCallback,
         bytes: ByteArray,
+        byteCount: Int,
         maxBuffer: Int,
         cancelToken: AtomicBoolean,
     ): Boolean {
         var offset = 0
-        while (offset < bytes.size) {
+        while (offset < byteCount) {
             if (isStopped || cancelToken.get()) return false
-            val chunkLen = minOf(maxBuffer, bytes.size - offset)
+            val chunkLen = minOf(maxBuffer, byteCount - offset)
             if (callback.audioAvailable(bytes, offset, chunkLen) != TextToSpeech.SUCCESS) {
                 return false
             }
