@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Speed
@@ -31,6 +32,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -65,6 +67,7 @@ fun StatusTestTab(
     onSpeechRateChange: (Int) -> Unit,
     onPitchChange: (Int) -> Unit,
     onPlayTest: () -> Unit,
+    onTogglePausePlayback: () -> Unit,
     onStopPlayback: () -> Unit,
     onGoToModels: () -> Unit,
     modifier: Modifier = Modifier,
@@ -385,6 +388,24 @@ fun StatusTestTab(
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    if (state.isSynthesizing && state.previewingVoiceName == null) {
+                        FilledTonalButton(
+                            onClick = onTogglePausePlayback,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(50.dp)
+                                .testTag("pause_resume_test_button"),
+                            shape = MaterialTheme.shapes.medium,
+                        ) {
+                            Icon(
+                                imageVector = if (state.isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                                contentDescription = null,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(if (state.isPaused) "Wznów" else "Pauza")
+                        }
+                    }
+
                     Button(
                         onClick = if (state.isSynthesizing) onStopPlayback else onPlayTest,
                         enabled = state.activeModel != null || state.isSynthesizing,

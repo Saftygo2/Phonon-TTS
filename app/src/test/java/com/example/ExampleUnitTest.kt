@@ -1,11 +1,14 @@
 package com.example
 
+import com.example.data.CustomPronunciationRule
+import com.example.data.PhononBackupData
 import com.example.phonon.AcronymNormalizer
 import com.example.phonon.AudioDsp
 import com.example.phonon.Emotion
 import com.example.phonon.EmotionTextAnalyzer
 import com.example.phonon.LanguageCatalog
 import com.example.phonon.PolishTextNormalizer
+import com.example.phonon.SharedTextHelper
 import com.example.phonon.SonicAudioProcessor
 import com.example.phonon.TextSegmenter
 import org.junit.Assert.assertEquals
@@ -830,5 +833,70 @@ class ExampleUnitTest {
             "System aj-o-es oraz Epl aj-o-esa",
             PolishTextNormalizer.normalize("System iOS oraz Apple iOS-a"),
         )
+    }
+
+    @Test
+    fun sharedTextHelperFormatsSubjectAndBodyWithoutDuplication() {
+        assertEquals(
+            "Tytuł artykułu\nTreść właściwa artykułu do przeczytania.",
+            SharedTextHelper.extractSharedText(
+                subject = "  Tytuł artykułu  ",
+                text = "Treść właściwa artykułu do przeczytania.",
+            ),
+        )
+        assertEquals(
+            "Tytuł artykułu już jest na początku akapitu.",
+            SharedTextHelper.extractSharedText(
+                subject = "Tytuł artykułu",
+                text = "Tytuł artykułu już jest na początku akapitu.",
+            ),
+        )
+        assertEquals(
+            "Sam nagłówek",
+            SharedTextHelper.extractSharedText(subject = "Sam nagłówek", text = "   "),
+        )
+        assertNull(SharedTextHelper.extractSharedText(subject = "  ", text = null))
+    }
+
+    @Test
+    fun phononBackupDataRoundTripAndValidation() {
+        val original = PhononBackupData(
+            version = 1,
+            exportedAtEpochMs = 1765620000000L,
+            customDictionary = listOf(
+                CustomPronunciationRule("KSeF", "ka-sef"),
+                CustomPronunciationRule("B2B", "bi-tu-bi"),
+            ),
+            titlePauseMs = 650,
+            paragraphPauseMs = 350,
+            autoProsodyEnabled = false,
+            expressionIntensityPercent = 120,
+            polishNormalizationEnabled = true,
+            activeModelId = "gradium/phonon-40m-pl",
+            narratorVoice = "marek",
+            dialogueVoice = "anna",
+            activeVoiceByModel = mapOf("gradium/phonon-40m-pl" to "marek"),
+            dialogueVoiceByModel = mapOf("gradium/phonon-40m-pl" to "anna"),
+            testSpeechRate = 115,
+            testPitch = 95,
+        )
+
+        val json = original.toJsonString()
+        val decoded = PhononBackupData.fromJson(json)
+        assertEquals(2, decoded.customDictionary.size)
+        assertEquals("KSeF", decoded.customDictionary[0].original)
+        assertEquals("ka-sef", decoded.customDictionary[0].phonetic)
+        assertEquals(650, decoded.titlePauseMs)
+        assertEquals(350, decoded.paragraphPauseMs)
+        assertFalse(decoded.autoProsodyEnabled)
+        assertEquals(120, decoded.expressionIntensityPercent)
+        assertTrue(decoded.polishNormalizationEnabled)
+        assertEquals("marek", decoded.narratorVoice)
+        assertEquals("anna", decoded.dialogueVoice)
+        assertEquals(115, decoded.testSpeechRate)
+        assertEquals(95, decoded.testPitch)
+
+        val invalidResult = runCatching { PhononBackupData.fromJson("{\"unrelated\": true}") }
+        assertTrue(invalidResult.isFailure)
     }
 }

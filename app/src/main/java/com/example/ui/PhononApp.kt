@@ -1,10 +1,14 @@
 package com.example.ui
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,6 +48,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -86,11 +91,54 @@ fun PhononApp(
         selectedTab = 0
     }
 
+    LaunchedEffect(state.requestedTab) {
+        val target = state.requestedTab
+        if (target != null) {
+            selectedTab = target.coerceIn(0, PHONON_TABS.lastIndex)
+            viewModel.consumeRequestedTab()
+        }
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { _ -> }
+
+    val ensureNotificationPermissionIfNeeded: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    LaunchedEffect(state.isSynthesizing) {
+        if (state.isSynthesizing) {
+            ensureNotificationPermissionIfNeeded()
+        }
+    }
+
     val folderPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree(),
     ) { uri ->
         if (uri != null) {
             viewModel.importLocalFolder(uri)
+        }
+    }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportBackupToUri(uri)
+        }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importBackupFromUri(uri)
         }
     }
 
@@ -257,7 +305,11 @@ fun PhononApp(
                                 onTestTextChange = viewModel::updateTestText,
                                 onSpeechRateChange = viewModel::updateSpeechRate,
                                 onPitchChange = viewModel::updatePitch,
-                                onPlayTest = viewModel::playTest,
+                                onPlayTest = {
+                                    ensureNotificationPermissionIfNeeded()
+                                    viewModel.playTest()
+                                },
+                                onTogglePausePlayback = viewModel::togglePausePlayback,
                                 onStopPlayback = viewModel::stopPlayback,
                                 onGoToModels = { selectedTab = 1 },
                                 modifier = Modifier.weight(1f),
@@ -286,6 +338,10 @@ fun PhononApp(
                                 onCustomDictPhoneticChange = viewModel::updateCustomDictPhoneticInput,
                                 onAddCustomDictRule = viewModel::addCustomPronunciationRule,
                                 onRemoveCustomDictRule = viewModel::removeCustomPronunciationRule,
+                                onExportBackup = { exportBackupLauncher.launch("phonon-tts-backup.json") },
+                                onImportBackup = {
+                                    importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                },
                                 onSelectDialogueVoice = viewModel::selectDialogueVoice,
                                 onSelectVoice = viewModel::selectVoice,
                                 onPreviewVoice = viewModel::previewVoice,

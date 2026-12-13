@@ -12,7 +12,12 @@ Natywny, lokalny systemowy silnik zamiany tekstu na mowę (**Android `TextToSpee
 - Obsługa systemowej szybkości mowy (`speechRate`), natychmiastowego zatrzymywania syntezy (`onStop`) oraz aktywności ustawień silnika (`EngineSettingsActivity`) otwieranej bezpośrednio z ustawień systemowych Androida.
 - Optymalizacja przełączania głosów (`.safetensors` ładowane wyłącznie przy realnej zmianie aktywnego głosu) oraz strumieniowy bufor audio PCM 16-bit mono.
 
-### 2. Obsługa 15 języków i menedżer modeli Hugging Face
+### 2. „Udostępnij i odsłuchaj” (`ACTION_SEND`) + odtwarzanie w tle (`PhononReaderService`)
+- Bezpośrednia integracja z systemowym menu **Udostępnij** (`android.intent.action.SEND`, `text/plain`) — zaznaczony fragment tekstu lub artykuł z przeglądarki albo czytnika trafia bezpośrednio do aplikacji i automatycznie rozpoczyna czytanie na głos.
+- Usługa pierwszoplanowa (`PhononReaderService`, `foregroundServiceType="mediaPlayback"`) gwarantuje ciągłe odtwarzanie w tle oraz po zablokowaniu ekranu.
+- Stałe powiadomienie multimedialne z podglądem aktualnie czytanego fragmentu i przyciskami sterowania **Pauza / Wznów** oraz **Zatrzymaj** (dostępnymi również z poziomu głównego ekranu testowego).
+
+### 3. Obsługa 15 języków i menedżer modeli Hugging Face
 Aplikacja wspiera wszystkie 15 języków modeli Gradium Phonon TTS:
 - Polski (`pl`), Angielski (`en`), Niemiecki (`de`), Francuski (`fr`), Hiszpański (`es`), Portugalski (`pt`), Włoski (`it`), Niderlandzki (`nl`), Szwedzki (`sv`), Norweski (`no`), Fiński (`fi`), Arabski (`ar`), Hindi (`hi`), Japoński (`ja`), Koreański (`ko`).
 
@@ -21,28 +26,29 @@ Wbudowany menedżer modeli pozwala:
 - przeglądać i pobierać dodatkowe głosy z katalogu `gradium/phonon-voices` lub importować własne pliki głosów `.safetensors`,
 - zarządzać aktywnym modelem, głosem narratora oraz osobnym głosem dialogowym.
 
-### 3. Inteligentna intonacja, dialogi i segmentacja tekstu
+### 4. Reżyseria literacka, intonacja i dialogi (`EmotionTextAnalyzer`)
 Lokalny analizator tekstu (`EmotionTextAnalyzer` i `TextSegmenter`) w czasie rzeczywistym:
 - rozpoznaje nagłówki i tytuły pozbawione kropki końcowej, dopisuje kropkę dla naturalnego opadania intonacji i dodaje konfigurowalną pauzę (domyślnie `550 ms`),
 - grupuje linie dialogowe rozpoczynające się od myślnika (`—`, `–`, `-`) w spójne segmenty i automatycznie przełącza na wybrany głos dialogowy,
-- łączy krótkie fragmenty poniżej 40 znaków z sąsiednim zdaniem tego samego głosu, eliminując efekt szarpania i urywania słów,
-- wstawia pauzy międzyakapitowe (domyślnie `300 ms`) wyłącznie po tytułach, akapitach i pełnych liniach dialogowych,
-- rozpoznaje emocje na podstawie kontekstu, interpunkcji i słów kluczowych (`ANGER`, `SADNESS`, `WHISPER`, `JOY`, `QUESTION`, `NEUTRAL`),
+- analizuje **inquity literackie** po wypowiedzi (np. *— krzyknął, warknęła, wyszeptała drżącym głosem, westchnęła ze łzami, roześmiała się*), nadając odpowiedni profil emocjonalny całej linii dialogowej,
+- dynamicznie dopasowuje tempo scen akcji (krótkie zdania < 35 znaków) oraz opisów literackich (> 150 znaków),
+- łączy krótkie fragmenty poniżej 40 znaków z sąsiednim zdaniem tego samego głosu i wstawia pauzy międzyakapitowe (`300 ms`) wyłącznie po tytułach, akapitach i pełnych liniach dialogowych,
 - obsługuje jawne tagi w nawiasach (`[szept]`, `[złość]`, `[smutek]`, `[radość]`, `[pytanie]`, `[spokojnie]`) oraz podstawowe znaczniki SSML (`<speak>`, `<prosody>`, `<break>`).
 
-### 4. Stabilny procesor audio Sonic DSP (`SonicAudioProcessor`)
+### 5. Procesor audio Sonic DSP z filtrem ciepła (`SonicAudioProcessor`)
 - Implementacja algorytmu **WSOLA** w czystym Kotlinie do płynnego rozciągania czasowego i regulacji głośności z zabezpieczeniem przed przesterowaniem `[-32768, 32767]`.
+- Dyskretny filtr dolnoprzepustowy **IIR (ciepło brzmienia)** stosowany selektywnie dla profili `WHISPER` oraz `SADNESS`, nadający intymną, głęboką barwę bez obciążania procesora.
 - Bezstratny flush końcówki bufora oraz 5 ms liniowy fade-in i fade-out (120 próbek przy 24 kHz) eliminujący trzaski na łączeniach.
-- Całkowite pominięcie przetwarzania DSP dla profilu neutralnego (`speed = 1.0`, `volume = 1.0`).
 
-### 5. Zaawansowana polska normalizacja tekstu (`PolishTextNormalizer`)
-Wielostopniowy normalizator działający lokalnie przed wywołaniem silnika natywnego (można go włączać i wyłączać w ustawieniach):
-- **Skróty redakcyjne i tytuły** (`m.in.`, `np.`, `itd.`, `rozdz.`, `ul.`, `prof.`, `dr`, `św.`, `§`, `tys.`, `mln`, `mld`),
-- **Liczby rzymskie (`I`–`XXX`)** odmieniane kontekstowo (`Rozdział I`, `Jan III`, `w XIX w.`, `II wojna`),
-- **Daty, lata i godziny** (`13.12.2026`, `w 2025 r.`, `o 14:30`, `godz. 8:05`),
-- **Waluty, jednostki i liczebniki** (`15 zł`, `4 gr`, `50%`, `25°C`, `90 km/h`, `16 GB`, `550 ms`),
-- **Skrótowce i formy odmienione** (`ONZ` → `o-en-zet`, `ONZ-etu` → `o-en-zetu`, `IT-owców` → `aj-ti-owców`, `PC-ta` → `pe-ceta`),
-- **Myślniki dialogowe i wtrącenia** (usuwanie myślnika dialogowego na początku linii, czyszczenie wtrąceń po interpunkcji `Stój! — krzyknął`, zamiana myślników śródzdaniowych ` — ` na `... ` z zachowaniem dywizów wewnątrzwyrazowych typu `biało-czerwony`).
+### 6. Zaawansowana polska normalizacja tekstu (`PolishTextNormalizer`)
+Wielostopniowy normalizator działający lokalnie przed wywołaniem silnika natywnego:
+- **Własny słownik wymowy + kopia zapasowa `.json`**: użytkownik może definiować własne pary `tekst oryginalny → wymowa fonetyczna` bezpośrednio w ustawieniach oraz eksportować/importować całą konfigurację i słownik do pliku JSON poprzez systemowy Storage Access Framework (SAF).
+- **Daty historyczne i skróty er** (`w 44 r. p.n.e.`, `od 753 r. p. n. e.`, `do 313 r. n.e.`, `w V w. p.n.e.`),
+- **Liczebniki porządkowe i przypadki po przyimkach** (`92 urodziny`, `80 rocznica`, `w 92 roku`, `na 3 piętrze`, `po 65. roku życia`, `15 grudnia`, `1. maja`),
+- **Prasa, skróty redakcyjne, firmy i tytuły** (`m.in.`, `np.`, `itd.`, `ws.`, `ds.`, `tzw.`, `bm.`, `br.`, `ub.`, `15 proc.`, `Orlen S.A.`, `Alfa Sp. z o.o.`, `1,8 mln zł`, `4,3 tys.`),
+- **Liczby rzymskie (`I`–`XXX`), ułamki, zakresy i liczby ujemne** (`3,5`, `10-15 minut`, `1939–1945`, `-15°C`),
+- **Kody, waluty, jednostki, domeny i anglicyzmy** (`COVID-19`, `USB-C`, `500+`, `dziennik.pl` → `dziennik kropka pe-el`, `FBI`, `NASA`, `CPU`, `GPU`, `iOS`),
+- **Wtrącenia konwersacyjne (hesitations), myślniki i sieroty typograficzne** (`Hmm...`, `No cóż...`, normalizacja `?!` / `!!!`, bezpieczne łączenie jednoliterowych spójników).
 
 ---
 
@@ -55,8 +61,8 @@ Wielostopniowy normalizator działający lokalnie przed wywołaniem silnika naty
 ### Polecenia Gradle
 
 ```bash
-# Uruchomienie testów jednostkowych i Robolectric
-./gradlew :app:testDebugUnitTest
+# Uruchomienie testów jednostkowych
+./gradlew :app:testDebugUnitTest --tests com.example.ExampleUnitTest
 
 # Zbudowanie paczki APK (Debug)
 ./gradlew assembleDebug

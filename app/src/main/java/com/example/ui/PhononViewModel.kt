@@ -4,6 +4,7 @@ import android.app.Application
 import android.net.Uri
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
+import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.R
@@ -20,6 +21,7 @@ import com.example.phonon.LanguageCatalog
 import com.example.phonon.PhononEngineManager
 import com.example.phonon.SynthesisMetrics
 import com.example.phonon.TextSegmenter
+import com.example.service.PhononReaderService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -64,7 +66,9 @@ data class PhononUiState(
     val customDictPhoneticInput: String = "",
     val dialogueVoiceId: String? = null,
     val isSynthesizing: Boolean = false,
+    val isPaused: Boolean = false,
     val previewingVoiceName: String? = null,
+    val requestedTab: Int? = null,
     val lastMetrics: SynthesisMetrics? = null,
     val statusMessage: String? = null,
     val errorMessage: String? = null,
@@ -116,6 +120,36 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             PhononEngineManager.loadState.collect { loadState ->
                 _uiState.update { it.copy(engineLoadState = loadState) }
+            }
+        }
+        viewModelScope.launch {
+            PhononEngineManager.isPlaying.collect { playing ->
+                _uiState.update { state ->
+                    state.copy(
+                        isSynthesizing = playing,
+                        previewingVoiceName = if (playing) state.previewingVoiceName else null,
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            PhononEngineManager.isPaused.collect { paused ->
+                _uiState.update { it.copy(isPaused = paused) }
+            }
+        }
+        viewModelScope.launch {
+            PhononEngineManager.lastMetrics.collect { metrics ->
+                if (metrics != null) {
+                    _uiState.update { it.copy(lastMetrics = metrics) }
+                }
+            }
+        }
+        viewModelScope.launch {
+            PhononReaderService.errorFlow.collect { serviceError ->
+                if (serviceError != null) {
+                    _uiState.update { it.copy(errorMessage = serviceError) }
+                    PhononReaderService.clearError()
+                }
             }
         }
         viewModelScope.launch {
@@ -379,6 +413,77 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun consumeRequestedTab() {
+        _uiState.update { it.copy(requestedTab = null) }
+    }
+
+    fun handleSharedText(sharedText: String) {
+        val clean = sharedText.trim()
+        if (clean.isEmpty()) return
+        _uiState.update {
+            it.copy(
+                testText = clean,
+                requestedTab = 0,
+                errorMessage = null,
+                statusMessage = "Odebrano tekst do odsłuchania w tle.",
+            )
+        }
+        activeCancelToken?.set(true)
+        val state = _uiState.value
+        PhononReaderService.startReading(
+            context = app,
+            text = clean,
+            modelId = state.activeModel?.id,
+            languageIso1 = state.activeLanguageIso1,
+            voiceName = state.activeVoiceId,
+        )
+    }
+
+    fun exportBackupToUri(uri: Uri) {
+        viewModelScope.launch {
+            try {
+                val json = withContext(Dispatchers.IO) {
+                    settingsStore.exportBackupJson()
+                }
+                withContext(Dispatchers.IO) {
+                    app.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                        out.write(json.toByteArray(Charsets.UTF_8))
+                        out.flush()
+                    } ?: throw IllegalStateException("Nie można otworzyć pliku do zapisu.")
+                }
+                val msg = "Wyeksportowano kopię zapasową ustawień i słownika."
+                Toast.makeText(app, msg, Toast.LENGTH_SHORT).show()
+                _uiState.update { it.copy(statusMessage = msg, errorMessage = null) }
+            } catch (t: Throwable) {
+                val err = "Błąd eksportu kopii zapasowej: ${t.message ?: t}"
+                Toast.makeText(app, err, Toast.LENGTH_LONG).show()
+                _uiState.update { it.copy(errorMessage = err) }
+            }
+        }
+    }
+
+    fun importBackupFromUri(uri: Uri) {
+        viewModelScope.launch {
+            try {
+                val rawJson = withContext(Dispatchers.IO) {
+                    app.contentResolver.openInputStream(uri)?.use { input ->
+                        input.bufferedReader(Charsets.UTF_8).readText()
+                    } ?: throw IllegalStateException("Nie można otworzyć wybranego pliku.")
+                }
+                val importedCount = withContext(Dispatchers.IO) {
+                    settingsStore.importBackupJson(rawJson)
+                }
+                val msg = "Zaimportowano ustawienia oraz $importedCount reguł słownika."
+                Toast.makeText(app, msg, Toast.LENGTH_LONG).show()
+                _uiState.update { it.copy(statusMessage = msg, errorMessage = null) }
+            } catch (t: Throwable) {
+                val err = "Błąd importu kopii: ${t.message ?: "nieprawidłowy plik JSON"}"
+                Toast.makeText(app, err, Toast.LENGTH_LONG).show()
+                _uiState.update { it.copy(errorMessage = err) }
+            }
+        }
+    }
+
     fun playTest() {
         val state = _uiState.value
         val model = state.activeModel
@@ -392,20 +497,21 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update { it.copy(errorMessage = "Wpisz tekst do syntezy.") }
             return
         }
-        synthesizePreviewInternal(
-            model = model,
-            language = state.activeLanguageIso1,
-            voiceName = state.activeVoiceId,
+        activeCancelToken?.set(true)
+        _uiState.update { it.copy(errorMessage = null, previewingVoiceName = null) }
+        PhononReaderService.startReading(
+            context = app,
             text = state.testText,
-            speechRate = state.testSpeechRate,
-            pitch = state.testPitch,
-            previewVoiceTag = null,
+            modelId = model.id,
+            languageIso1 = state.activeLanguageIso1,
+            voiceName = state.activeVoiceId,
         )
     }
 
     fun previewVoice(voiceId: String) {
         val state = _uiState.value
         val model = state.activeModel ?: return
+        PhononReaderService.stopReading(app)
         val lang = state.activeLanguageIso1.takeIf { it in model.languages }
             ?: model.languages.firstOrNull()
             ?: "pl"
@@ -476,10 +582,15 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun togglePausePlayback() {
+        PhononReaderService.togglePause(app)
+    }
+
     fun stopPlayback() {
         activeCancelToken?.set(true)
+        PhononReaderService.stopReading(app)
         PhononEngineManager.cancelActiveSynthesis()
-        _uiState.update { it.copy(isSynthesizing = false, previewingVoiceName = null) }
+        _uiState.update { it.copy(isSynthesizing = false, isPaused = false, previewingVoiceName = null) }
     }
 
     fun downloadModel(modelId: String) {

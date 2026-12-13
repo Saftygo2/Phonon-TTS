@@ -201,6 +201,51 @@ class SettingsStore(private val context: Context) {
         }
     }
 
+    suspend fun exportBackupJson(): String {
+        val snapshot = getSnapshot()
+        return PhononBackupData.fromPreferences(snapshot).toJsonString()
+    }
+
+    suspend fun importBackupJson(raw: String): Int {
+        val backup = PhononBackupData.fromJson(raw)
+        context.phononDataStore.edit { prefs ->
+            prefs[Keys.HEADING_PAUSE_MS] = backup.titlePauseMs.coerceIn(0, 1500)
+            prefs[Keys.PARAGRAPH_PAUSE_MS] = backup.paragraphPauseMs.coerceIn(0, 1000)
+            prefs[Keys.AUTO_PROSODY_ENABLED] = backup.autoProsodyEnabled
+            prefs[Keys.EXPRESSION_INTENSITY_PERCENT] = backup.expressionIntensityPercent.coerceIn(0, 150)
+            prefs[Keys.POLISH_NORMALIZATION_ENABLED] = backup.polishNormalizationEnabled
+            prefs[Keys.TEST_SPEECH_RATE] = backup.testSpeechRate.coerceIn(50, 250)
+            prefs[Keys.TEST_PITCH] = backup.testPitch.coerceIn(50, 200)
+
+            val targetModel = backup.activeModelId.ifBlank {
+                prefs[Keys.ACTIVE_MODEL_ID] ?: ModelCatalog.DEFAULT_MODEL_ID
+            }
+            prefs[Keys.ACTIVE_MODEL_ID] = targetModel
+
+            val mergedActiveVoices = parseVoicesMap(prefs[Keys.ACTIVE_VOICES_JSON]).toMutableMap()
+            mergedActiveVoices.putAll(backup.activeVoiceByModel)
+            backup.narratorVoice?.takeIf { it.isNotBlank() }?.let { mergedActiveVoices[targetModel] = it }
+            prefs[Keys.ACTIVE_VOICES_JSON] = encodeVoicesMap(mergedActiveVoices)
+
+            val mergedDialogueVoices = parseVoicesMap(prefs[Keys.DIALOGUE_VOICES_JSON]).toMutableMap()
+            mergedDialogueVoices.putAll(backup.dialogueVoiceByModel)
+            if (backup.dialogueVoice != null) {
+                if (backup.dialogueVoice.isBlank()) {
+                    mergedDialogueVoices.remove(targetModel)
+                } else {
+                    mergedDialogueVoices[targetModel] = backup.dialogueVoice
+                }
+            }
+            prefs[Keys.DIALOGUE_VOICES_JSON] = encodeVoicesMap(mergedDialogueVoices)
+
+            val existingDict = parseCustomDictionary(prefs[Keys.CUSTOM_DICTIONARY_JSON])
+            val importedKeys = backup.customDictionary.map { it.original.lowercase() }.toSet()
+            val mergedDict = backup.customDictionary + existingDict.filterNot { it.original.lowercase() in importedKeys }
+            prefs[Keys.CUSTOM_DICTIONARY_JSON] = encodeCustomDictionary(mergedDict)
+        }
+        return backup.customDictionary.size
+    }
+
     private fun getOrCreateKey(): SecretKey? {
         return try {
             val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
