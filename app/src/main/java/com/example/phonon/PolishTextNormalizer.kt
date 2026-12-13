@@ -40,12 +40,36 @@ object PolishTextNormalizer {
     // 1. Adresy URL, e-maile, hashtagi i symbole specjalne
     // -------------------------------------------------------------------------
     object WebAndSymbolNormalizer {
+        private val TLD_PHONETIC_MAP = mapOf(
+            "pl" to "pe-el",
+            "eu" to "e-u",
+            "com" to "kom",
+            "org" to "org",
+            "net" to "net",
+            "gov" to "gow",
+            "edu" to "edu",
+            "info" to "info",
+            "io" to "aj-oł",
+            "ai" to "ej-aj",
+            "de" to "de-e",
+            "uk" to "ju-kej",
+            "cz" to "ce-zet",
+            "sk" to "es-ka",
+        )
+        private val HOST_WITH_KNOWN_TLD_REGEX = Regex(
+            """^(.+)\.(pl|eu|com|org|net|gov|edu|info|io|ai|de|uk|cz|sk)$""",
+            RegexOption.IGNORE_CASE,
+        )
         private val URL_REGEX = Regex(
             """(?<![\p{L}\d])((?:https?://|www\.)[^\s<>()\[\]{}"']+)""",
             RegexOption.IGNORE_CASE,
         )
         private val EMAIL_REGEX = Regex(
             """(?<![\p{L}\d])([A-Za-z0-9._%+-]+)@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)(?!\p{L})""",
+        )
+        private val BARE_DOMAIN_REGEX = Regex(
+            """\b([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)\.(pl|eu|com|org|net|gov|edu|info|io|ai|de|uk|cz|sk)\b(?:[/?][^\s<>()\[\]{}"']*)?""",
+            RegexOption.IGNORE_CASE,
         )
         private val PREFIX_SYMBOL_CURRENCY_REGEX = Regex(
             """(?<![\p{L}\d])([€$£])(\d+(?:[.,]\d+)?)(?!\p{L})""",
@@ -62,8 +86,11 @@ object PolishTextNormalizer {
             }
             res = EMAIL_REGEX.replace(res) { match ->
                 val local = match.groupValues[1]
-                val domain = match.groupValues[2].replace(".", " kropka ")
+                val domain = normalizeDomainHost(match.groupValues[2])
                 "$local małpa $domain"
+            }
+            res = BARE_DOMAIN_REGEX.replace(res) { match ->
+                normalizeUrlMatch(match.value)
             }
             res = PREFIX_SYMBOL_CURRENCY_REGEX.replace(res) { match ->
                 val symbol = match.groupValues[1]
@@ -92,6 +119,17 @@ object PolishTextNormalizer {
             return SPACE_BEFORE_PUNCT_REGEX.replace(res, "$1")
         }
 
+        private fun normalizeDomainHost(host: String): String {
+            val match = HOST_WITH_KNOWN_TLD_REGEX.matchEntire(host)
+            if (match != null) {
+                val prefix = match.groupValues[1].replace(".", " kropka ")
+                val tld = match.groupValues[2].lowercase()
+                val spokenTld = TLD_PHONETIC_MAP[tld] ?: tld
+                return "$prefix kropka $spokenTld"
+            }
+            return host.replace(".", " kropka ")
+        }
+
         private fun normalizeUrlMatch(rawWithPunct: String): String {
             var end = rawWithPunct.length
             while (end > 0 && rawWithPunct[end - 1] in charArrayOf('.', ',', '!', '?', ';', ':', ')', ']', '"', '\'', '…', '”', '»')) {
@@ -101,17 +139,24 @@ object PolishTextNormalizer {
             val trailingPunct = rawWithPunct.substring(end)
             val withoutProtocol = rawUrl.replace(Regex("""^https?://""", RegexOption.IGNORE_CASE), "")
 
+            val slashIdx = withoutProtocol.indexOf('/')
+            val queryIdx = withoutProtocol.indexOfAny(charArrayOf('?', '#'))
+            val hostEnd = listOf(slashIdx, queryIdx).filter { it >= 0 }.minOrNull() ?: withoutProtocol.length
+            val host = withoutProtocol.substring(0, hostEnd)
+            val spokenHost = normalizeDomainHost(host)
+
             val spoken = if ('?' in withoutProtocol || '&' in withoutProtocol) {
-                val domainOnly = withoutProtocol
-                    .substringBefore('/')
-                    .substringBefore('?')
-                    .substringBefore('#')
-                domainOnly.replace(".", " kropka ")
+                spokenHost
             } else {
-                withoutProtocol
-                    .trimEnd('/')
-                    .replace(".", " kropka ")
-                    .replace("/", " ukośnik ")
+                val path = if (slashIdx >= 0) withoutProtocol.substring(slashIdx).trimEnd('/') else ""
+                if (path.isEmpty()) {
+                    spokenHost
+                } else {
+                    val spokenPath = path
+                        .replace(".", " kropka ")
+                        .replace("/", " ukośnik ")
+                    "$spokenHost$spokenPath"
+                }
             }
             return "$spoken$trailingPunct"
         }
@@ -143,7 +188,6 @@ object PolishTextNormalizer {
             Regex("""(?<!\p{L})ok\.""", RegexOption.IGNORE_CASE) to "około",
             Regex("""(?<!\p{L})ul\.""", RegexOption.IGNORE_CASE) to "ulica",
             Regex("""(?<!\p{L})al\.""", RegexOption.IGNORE_CASE) to "aleja",
-            Regex("""(?<!\p{L})pl\.""", RegexOption.IGNORE_CASE) to "plac",
             Regex("""(?<!\p{L})os\.""", RegexOption.IGNORE_CASE) to "osiedle",
             Regex("""(?<!\p{L})prof\.""", RegexOption.IGNORE_CASE) to "profesor",
             Regex("""(?<!\p{L})inż\.""", RegexOption.IGNORE_CASE) to "inżynier",
@@ -152,6 +196,9 @@ object PolishTextNormalizer {
             Regex("""(?<!\p{L})kpt\.""", RegexOption.IGNORE_CASE) to "kapitan",
             Regex("""(?<!\p{L})tys\.""", RegexOption.IGNORE_CASE) to "tysięcy",
         )
+
+        // "pl." rozwijane na "plac" wyłącznie z obowiązkową kropką i przed nazwą własną od wielkiej litery
+        private val PLAC_ABBREVIATION_REGEX = Regex("""(?<!\p{L})[Pp][Ll]\.\s+(?=[A-ZĄĆĘŁŃÓŚŹŻ])""")
 
         // Skróty występujące w Polsce z kropką lub bez kropki
         private val OPTIONAL_DOT_ABBREVIATIONS: List<Pair<Regex, String>> = listOf(
@@ -167,6 +214,9 @@ object PolishTextNormalizer {
             var res = SECTION_SIGN_REGEX.replace(text, "paragraf ")
             res = M_IN_REGEX.replace(res) { match ->
                 preserveLeadingCapital(match.value, "między innymi")
+            }
+            res = PLAC_ABBREVIATION_REGEX.replace(res) { match ->
+                "${preserveLeadingCapital(match.value, "plac")} "
             }
             for ((regex, replacement) in DOTTED_ABBREVIATIONS) {
                 res = regex.replace(res) { match ->
@@ -1004,12 +1054,12 @@ object PolishTextNormalizer {
             LoanwordRule(wordRegex("Microsoft"), "Majkrosoft", isUrlSensitiveBrand = true),
             LoanwordRule(wordRegex("Facebook"), "Fejsbuk", isUrlSensitiveBrand = true),
             LoanwordRule(wordRegex("YouTube"), "Jutjub", isUrlSensitiveBrand = true),
-            LoanwordRule(wordRegex("iPhone"), "Ajfon", isUrlSensitiveBrand = false, forceExactReplacement = true),
+            LoanwordRule(wordRegex("iPhone"), "Ajfon", isUrlSensitiveBrand = true, forceExactReplacement = true),
             LoanwordRule(wordRegex("Android"), "Android", isUrlSensitiveBrand = true),
             LoanwordRule(wordRegex("Windows"), "Łindołs", isUrlSensitiveBrand = true),
             LoanwordRule(wordRegex("Linux"), "Linuks", isUrlSensitiveBrand = true),
-            LoanwordRule(wordRegex("ChatGPT"), "Czat Dżi-Pi-Ti", isUrlSensitiveBrand = false, forceExactReplacement = true),
-            LoanwordRule(wordRegex("OpenAI"), "Ołpen Ej-Aj", isUrlSensitiveBrand = false, forceExactReplacement = true),
+            LoanwordRule(wordRegex("ChatGPT"), "Czat Dżi-Pi-Ti", isUrlSensitiveBrand = true, forceExactReplacement = true),
+            LoanwordRule(wordRegex("OpenAI"), "Ołpen Ej-Aj", isUrlSensitiveBrand = true, forceExactReplacement = true),
             LoanwordRule(wordRegex("Claude"), "Klod", isUrlSensitiveBrand = true),
             LoanwordRule(wordRegex("Gemini"), "Dżeminaj", isUrlSensitiveBrand = true),
             LoanwordRule(wordRegex("GitHub"), "Git-Hab", isUrlSensitiveBrand = true),

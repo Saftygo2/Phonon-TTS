@@ -564,15 +564,15 @@ class ExampleUnitTest {
 
         // Adresy URL, e-maile i symbole specjalne
         assertEquals(
-            "github kropka com ukośnik gradium-ai ukośnik xn-ptts",
+            "github kropka kom ukośnik gradium-ai ukośnik xn-ptts",
             PolishTextNormalizer.normalize("https://github.com/gradium-ai/xn-ptts"),
         )
         assertEquals(
-            "Zobacz sklep kropka pl!",
+            "Zobacz sklep kropka pe-el!",
             PolishTextNormalizer.normalize("Zobacz https://sklep.pl/produkt?id=123&ref=app!"),
         )
         assertEquals(
-            "kontakt małpa firma kropka com kropka pl",
+            "kontakt małpa firma kropka com kropka pe-el",
             PolishTextNormalizer.normalize("kontakt@firma.com.pl"),
         )
         assertEquals(
@@ -588,6 +588,27 @@ class ExampleUnitTest {
         assertEquals(
             "w domu i w pracy o tym a nie u nich z nami",
             PolishTextNormalizer.normalize("w\u00A0domu   i\t w\n pracy o\u00A0tym a\u00A0nie u\u00A0nich z\u00A0nami"),
+        )
+    }
+
+    @Test
+    fun polishNormalizerHandlesBareDomainsPhoneticTldsAndStrictPlacAbbreviation() {
+        assertEquals("dziennik kropka pe-el", PolishTextNormalizer.normalize("dziennik.pl"))
+        assertEquals("INFOR kropka pe-el", PolishTextNormalizer.normalize("INFOR.pl"))
+        assertEquals("forsal kropka pe-el", PolishTextNormalizer.normalize("forsal.pl"))
+        assertEquals("github kropka kom", PolishTextNormalizer.normalize("https://github.com"))
+        assertEquals("openai kropka kom", PolishTextNormalizer.normalize("openai.com"))
+        assertEquals("plac Defilad jeden", PolishTextNormalizer.normalize("pl. Defilad 1"))
+        assertEquals("plac Zamkowy", PolishTextNormalizer.normalize("pl. Zamkowy"))
+        assertEquals("Plac Zbawiciela", PolishTextNormalizer.normalize("Pl. Zbawiciela"))
+
+        // Skrót "pl" bez kropki ani przed małą literą nigdy nie zamienia się w "plac"
+        assertEquals("domena pl oraz pl. testowa", PolishTextNormalizer.normalize("domena pl oraz pl. testowa"))
+
+        // Pozostałe końcówki TLD z mapowaniem fonetycznym
+        assertEquals(
+            "portal kropka e-u, fundacja kropka org, serwer kropka net, urzad kropka gow, uczelnia kropka edu, serwis kropka info, aplikacja kropka aj-oł, model kropka ej-aj, prasa kropka de-e, news kropka ju-kej",
+            PolishTextNormalizer.normalize("portal.eu, fundacja.org, serwer.net, urzad.gov, uczelnia.edu, serwis.info, aplikacja.io, model.ai, prasa.de, news.uk"),
         )
     }
 }
