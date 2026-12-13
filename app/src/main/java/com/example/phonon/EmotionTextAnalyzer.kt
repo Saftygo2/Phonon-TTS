@@ -35,6 +35,11 @@ object EmotionTextAnalyzer {
     const val DEFAULT_SENTENCE_PAUSE_MS = 0
     const val DEFAULT_EXPRESSION_INTENSITY_PERCENT = 100
     const val MIN_SEGMENT_LENGTH = 40
+    const val ACTION_SENTENCE_MAX_LENGTH = 35
+    const val ACTION_SCENE_SPEED = 1.05f
+    const val ACTION_SCENE_PAUSE_MS = 100
+    const val LONG_NARRATION_THRESHOLD = 150
+    const val LONG_NARRATION_SPEED = 0.96f
 
     private val LINE_SPLIT_REGEX = Regex("\\r?\\n+")
     private val MULTI_SPACE_REGEX = Regex("[ \\t\\u00A0]+")
@@ -73,26 +78,47 @@ object EmotionTextAnalyzer {
     private const val MARK_END = "\uE003"
     private val INTERNAL_MARKER_REGEX = Regex("""[\uE001\uE002][^\uE003]*\uE003""")
 
+    private val SPECIFIC_SADNESS_INQUIT_PHRASES = arrayOf(
+        "szepnęła ze łzami", "szepnął ze łzami", "mruknął ponuro", "mruknęła ponuro",
+        "zmęczonym głosem", "z rezygnacją",
+    )
+
     private val ANGER_KEYWORDS = arrayOf(
-        "krzyknął", "krzyknęła", "krzyczał", "krzyczała", "warknął", "warknęła",
-        "wrzasnął", "wrzasnęła", "wrzeszczał", "wściekł", "wściekła", "rozwściecz",
+        "krzyknął", "krzyknęła", "krzyczał", "krzyczała",
+        "warknął", "warknęła", "syknął", "syknęła",
+        "ryknął", "ryknęła", "wrzasnął", "wrzasnęła", "wrzeszczał",
+        "wybuchnął", "wybuchnęła", "rzucił ostro", "rzuciła ostro",
+        "wściekle", "wściekł", "wściekła", "rozwściecz",
+        "gniewnie", "stanowczo", "ostro",
         "nienawidz", "natychmiast", "przestań", "dość", "cholera", "alarm", "uwaga",
     )
 
     private val WHISPER_KEYWORDS = arrayOf(
         "szepnął", "szepnęła", "wyszeptał", "wyszeptała", "szeptał", "szeptała",
-        "szepcz", "szeptem", "po cichu", "cicho", "cichutko", "sekret", "tajemnic",
+        "szepcz", "szeptem", "po cichu", "półgłosem", "cichutko", "sekret", "tajemnic", "w tajemnicy",
     )
 
     private val JOY_KEYWORDS = arrayOf(
-        "zaśmiał", "zaśmiała", "uśmiechnął", "uśmiechnęła", "roześmiał", "wspaniale",
-        "świetnie", "cudownie", "brawo", "sukces", "radość", "radośnie", "kocham", "hura",
+        "zaśmiał", "zaśmiała", "roześmiał się", "roześmiała się", "roześmiał", "roześmiała",
+        "zachichotał", "zachichotała", "uśmiechnął się szeroko", "uśmiechnęła się szeroko",
+        "uśmiechnął", "uśmiechnęła", "zawołał radośnie", "zawołała radośnie",
+        "z entuzjazmem", "wesoło", "żartobliwie",
+        "wspaniale", "świetnie", "cudownie", "brawo", "sukces", "radość", "radośnie", "kocham", "hura",
     )
 
     private val SADNESS_KEYWORDS = arrayOf(
-        "westchnął", "westchnęła", "jęknął", "jęknęła", "płakał", "płakała",
-        "szlocha", "smutno", "smutek", "żal", "niestety", "cisza", "samotn",
+        "westchnął", "westchnęła", "wyszlochał", "wyszlochała",
+        "mruknął ponuro", "mruknęła ponuro", "szepnęła ze łzami", "szepnął ze łzami",
+        "jęknął", "jęknęła", "płakał", "płakała", "szlocha",
+        "cicho", "smutno", "ponuro", "z rezygnacją", "zmęczonym głosem", "powoli",
+        "smutek", "żal", "niestety", "cisza", "samotn",
         "stracił", "straciła", "umarł", "umarła", "pożegnani", "łza", "łzy",
+    )
+
+    // Kompletne słowa (szczególnie krótkie przysłówki), które nie powinny dopasowywać innych rdzeni (np. "ostro" != "ostrożnie")
+    private val EXACT_WORD_BOUNDARY_KEYWORDS = setOf(
+        "ostro", "cicho", "powoli", "smutno", "ponuro", "wesoło", "gniewnie",
+        "wściekle", "stanowczo", "szeptem", "półgłosem", "żartobliwie",
     )
 
     fun baseProfileFor(emotion: Emotion): ProsodyProfile = when (emotion) {
@@ -143,6 +169,9 @@ object EmotionTextAnalyzer {
     private data class ParagraphSegment(
         val sentence: AnalyzedSentence,
         val explicitBreakMs: Int?,
+        val isActionPaced: Boolean = false,
+        val hasExplicitSsmlRate: Boolean = false,
+        val isVeryLastWithoutNewline: Boolean = false,
     )
 
     fun analyze(
@@ -238,7 +267,16 @@ object EmotionTextAnalyzer {
                 }
 
                 val base = baseProfileFor(emotion)
-                val scaledSpeed = (1.0f + (base.speed - 1.0f) * intensity).coerceIn(0.90f, 1.08f)
+                val targetSpeedBase = if (!isDialogue &&
+                    !(isHeading && isLastSentenceInParagraph) &&
+                    emotion == Emotion.NEUTRAL &&
+                    spoken.length > LONG_NARRATION_THRESHOLD
+                ) {
+                    LONG_NARRATION_SPEED
+                } else {
+                    base.speed
+                }
+                val scaledSpeed = (1.0f + (targetSpeedBase - 1.0f) * intensity).coerceIn(0.90f, 1.08f)
                 val scaledPitch = 1.00f
                 val scaledVolume = (1.0f + (base.volume - 1.0f) * intensity).coerceIn(0.70f, 1.12f)
 
@@ -246,9 +284,10 @@ object EmotionTextAnalyzer {
                 val finalPitch = (scaledPitch * extracted.ssmlPitchMultiplier).coerceIn(0.75f, 1.35f)
                 val finalVolume = (scaledVolume * extracted.ssmlVolumeMultiplier).coerceIn(0.10f, 1.50f)
 
+                val isVeryLastWithoutNewline = isVeryLastSentence && !endsWithNewline
                 // Pauza PCM wyłącznie po tytule, na końcu całego akapitu lub po pełnej linii dialogowej (nigdy śródzdaniowo).
                 val basePauseMs = when {
-                    isVeryLastSentence && !endsWithNewline -> 0
+                    isVeryLastWithoutNewline -> 0
                     isHeading && isLastSentenceInParagraph -> headingPauseMs.coerceAtLeast(0)
                     isLastSentenceInParagraph -> paragraphPauseMs.coerceAtLeast(0)
                     else -> 0
@@ -270,10 +309,13 @@ object EmotionTextAnalyzer {
                         ),
                     ),
                     explicitBreakMs = extracted.ssmlBreakMs,
+                    hasExplicitSsmlRate = extracted.ssmlRateMultiplier != 1.0f,
+                    isVeryLastWithoutNewline = isVeryLastWithoutNewline,
                 )
             }
 
             if (paragraphItems.size > 1) {
+                applyDynamicActionPacing(paragraphItems, autoProsodyEnabled, intensity)
                 mergeShortSameVoiceSegments(paragraphItems)
             }
             for (item in paragraphItems) {
@@ -284,17 +326,71 @@ object EmotionTextAnalyzer {
         return output
     }
 
+    private fun applyDynamicActionPacing(
+        items: MutableList<ParagraphSegment>,
+        autoProsodyEnabled: Boolean,
+        intensity: Float,
+    ) {
+        val actionSpeed = (1.0f + (ACTION_SCENE_SPEED - 1.0f) * intensity).coerceIn(0.90f, 1.08f)
+        var i = 0
+        while (i < items.size) {
+            if (!isShortActionCandidate(items[i])) {
+                i++
+                continue
+            }
+            var runEnd = i + 1
+            while (runEnd < items.size && isShortActionCandidate(items[runEnd])) {
+                runEnd++
+            }
+            if (runEnd - i >= 2) {
+                for (k in i until runEnd) {
+                    val seg = items[k]
+                    val nextSpeed = if (autoProsodyEnabled && !seg.hasExplicitSsmlRate) {
+                        maxOf(seg.sentence.prosody.speed, actionSpeed)
+                    } else {
+                        seg.sentence.prosody.speed
+                    }
+                    val nextPause = if (seg.isVeryLastWithoutNewline) {
+                        0
+                    } else if (autoProsodyEnabled) {
+                        ACTION_SCENE_PAUSE_MS
+                    } else {
+                        seg.sentence.prosody.pauseAfterMs
+                    }
+                    items[k] = seg.copy(
+                        sentence = seg.sentence.copy(
+                            prosody = seg.sentence.prosody.copy(
+                                speed = nextSpeed,
+                                pauseAfterMs = nextPause,
+                            ),
+                        ),
+                        isActionPaced = true,
+                    )
+                }
+            }
+            i = runEnd
+        }
+    }
+
+    private fun isShortActionCandidate(segment: ParagraphSegment): Boolean =
+        !segment.sentence.isHeading &&
+            segment.explicitBreakMs == null &&
+            segment.sentence.text.length < ACTION_SENTENCE_MAX_LENGTH
+
     private fun mergeShortSameVoiceSegments(items: MutableList<ParagraphSegment>) {
         while (items.size > 1) {
             var mergedAny = false
             for (i in items.indices) {
+                if (items[i].isActionPaced) continue
                 if (items[i].sentence.text.length >= MIN_SEGMENT_LENGTH) continue
 
                 val canMergeForward = i < items.lastIndex &&
+                    !items[i + 1].isActionPaced &&
                     items[i].explicitBreakMs == null &&
                     items[i].sentence.isDialogue == items[i + 1].sentence.isDialogue
 
                 val canMergeBackward = i > 0 &&
+                    !items[i - 1].isActionPaced &&
                     items[i - 1].explicitBreakMs == null &&
                     items[i - 1].sentence.isDialogue == items[i].sentence.isDialogue
 
@@ -560,16 +656,35 @@ object EmotionTextAnalyzer {
         return after < sentence.length && sentence[after].isLowerCase()
     }
 
+    private fun extractInquitPart(sentence: String): String? {
+        var searchFrom = sentence.length - 1
+        while (searchFrom > 0) {
+            val idx = sentence.lastIndexOfAny(charArrayOf('—', '–', '-'), startIndex = searchFrom)
+            if (idx <= 0) return null
+            val ch = sentence[idx]
+            val separatedBefore = ch != '-' || sentence[idx - 1].isWhitespace()
+            val after = skipSpaces(sentence, idx + 1)
+            val separatedAfter = ch != '-' || (after > idx + 1 && after < sentence.length)
+            if (separatedBefore && separatedAfter && after < sentence.length && sentence[after].isLowerCase()) {
+                return sentence.substring(after)
+            }
+            searchFrom = idx - 1
+        }
+        return null
+    }
+
     fun classifyEmotion(sentence: String): Emotion {
+        // 1. Najpierw sprawdź inquit na końcu linii dialogowej (po myślniku), aby opis stanu bohatera sterował całą wypowiedzią
+        val inquitPart = extractInquitPart(sentence)
+        if (inquitPart != null) {
+            classifyByKeywords(inquitPart.lowercase())?.let { return it }
+        }
+
+        // 2. Słowa kluczowe w całym zdaniu (mają pierwszeństwo nad samą interpunkcją)
         val lower = sentence.lowercase()
+        classifyByKeywords(lower)?.let { return it }
 
-        // 1. Słowa kluczowe (inquit i silne leksemy emocjonalne mają pierwszeństwo nad samą interpunkcją)
-        if (ANGER_KEYWORDS.any { containsWordStem(lower, it) }) return Emotion.ANGER
-        if (WHISPER_KEYWORDS.any { containsWordStem(lower, it) }) return Emotion.WHISPER
-        if (JOY_KEYWORDS.any { containsWordStem(lower, it) }) return Emotion.JOY
-        if (SADNESS_KEYWORDS.any { containsWordStem(lower, it) }) return Emotion.SADNESS
-
-        // 2. Reguły interpunkcyjne i wielkie litery
+        // 3. Reguły interpunkcyjne i wielkie litery
         val trimmed = sentence.trimEnd { it == ' ' || it == '”' || it == '"' || it == ')' }
         if (trimmed.endsWith("?!") || trimmed.endsWith("!?") || trimmed.endsWith('?')) {
             return Emotion.QUESTION
@@ -583,13 +698,25 @@ object EmotionTextAnalyzer {
         return Emotion.NEUTRAL
     }
 
+    private fun classifyByKeywords(lower: String): Emotion? {
+        if (SPECIFIC_SADNESS_INQUIT_PHRASES.any { containsWordStem(lower, it) }) return Emotion.SADNESS
+        if (ANGER_KEYWORDS.any { containsWordStem(lower, it) }) return Emotion.ANGER
+        if (WHISPER_KEYWORDS.any { containsWordStem(lower, it) }) return Emotion.WHISPER
+        if (JOY_KEYWORDS.any { containsWordStem(lower, it) }) return Emotion.JOY
+        if (SADNESS_KEYWORDS.any { containsWordStem(lower, it) }) return Emotion.SADNESS
+        return null
+    }
+
     private fun containsWordStem(lowerText: String, stem: String): Boolean {
+        val requireTrailingBoundary = stem in EXACT_WORD_BOUNDARY_KEYWORDS
         var from = 0
         while (true) {
             val idx = lowerText.indexOf(stem, from)
             if (idx < 0) return false
             val beforeOk = idx == 0 || !lowerText[idx - 1].isLetter()
-            if (beforeOk) return true
+            val endIdx = idx + stem.length
+            val afterOk = !requireTrailingBoundary || endIdx >= lowerText.length || !lowerText[endIdx].isLetter()
+            if (beforeOk && afterOk) return true
             from = idx + 1
         }
     }

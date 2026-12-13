@@ -38,6 +38,7 @@ object PolishTextNormalizer {
         result = AcronymNormalizer.normalize(result)
         result = LoanwordPhoneticNormalizer.normalize(result)
         result = DashAndPauseNormalizer.normalize(result)
+        result = ConversationalBreathAndPunctuationNormalizer.normalize(result)
         result = ORPHAN_CONJUNCTION_REGEX.replace(result, "$1 ")
         return MULTI_SPACE_REGEX.replace(result, " ").trim()
     }
@@ -1284,6 +1285,37 @@ object PolishTextNormalizer {
             var res = LEADING_DIALOGUE_DASH_REGEX.replace(text, "")
             res = SENTENCE_END_INQUIT_DASH_REGEX.replace(res, "$1 ")
             res = INLINE_SPACED_DASH_REGEX.replace(res, "... ")
+            return res
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 10. Naturalne wahanie (partykuły namysłu) oraz stabilizacja interpunkcji
+    // -------------------------------------------------------------------------
+    object ConversationalBreathAndPunctuationNormalizer {
+        private val LEADING_HESITATION_REGEX = Regex(
+            """^(\s*[„"«]?\s*)(No\s+cóż|Chwileczkę|Słuchaj|Wiesz|Zaraz|Cóż|Hmm+|Eee+)\s+(?=[^\s.,!?;:…—–-])""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val SENTENCE_START_HESITATION_REGEX = Regex(
+            """((?:(?<!\.)\.|[!?…])\s+[„"«]?)(No\s+cóż|Chwileczkę|Słuchaj|Wiesz|Zaraz|Cóż|Hmm+|Eee+)\s+(?=[^\s.,!?;:…—–-])""",
+        )
+        private val MIXED_QUESTION_EXCLAMATION_REGEX = Regex("""(?:[?!]*\?[?!]+|[?!]+\?[?!]*)""")
+        private val MULTI_EXCLAMATION_REGEX = Regex("""!{2,}""")
+        private val MULTI_DOTS_REGEX = Regex("""\.{2,}""")
+        private val MULTI_UNICODE_ELLIPSIS_REGEX = Regex("""…{2,}""")
+
+        fun normalize(text: String): String {
+            var res = LEADING_HESITATION_REGEX.replace(text) { match ->
+                "${match.groupValues[1]}${match.groupValues[2]}... "
+            }
+            res = SENTENCE_START_HESITATION_REGEX.replace(res) { match ->
+                "${match.groupValues[1]}${match.groupValues[2]}... "
+            }
+            res = MIXED_QUESTION_EXCLAMATION_REGEX.replace(res, "?")
+            res = MULTI_EXCLAMATION_REGEX.replace(res, "!")
+            res = MULTI_DOTS_REGEX.replace(res, "...")
+            res = MULTI_UNICODE_ELLIPSIS_REGEX.replace(res, "…")
             return res
         }
     }

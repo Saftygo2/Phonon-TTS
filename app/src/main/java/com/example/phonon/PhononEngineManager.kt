@@ -288,6 +288,7 @@ object PhononEngineManager {
         speedFactor: Float,
         pitchFactor: Float,
         volumeFactor: Float,
+        emotion: Emotion = Emotion.NEUTRAL,
         polishNormalizationEnabled: Boolean = true,
         customDictionary: Map<String, String> = emptyMap(),
         cancelToken: AtomicBoolean,
@@ -313,6 +314,7 @@ object PhononEngineManager {
                 speed = speedFactor,
                 pitch = pitchFactor,
                 volume = volumeFactor,
+                emotion = emotion,
             )
             var deliveredSamples = 0L
             val result = tts.speak(finalSegmentText) { rawPcm ->
@@ -448,6 +450,7 @@ object PhononEngineManager {
                         speed = (baseSpeed * sentence.prosody.speed).coerceIn(0.25f, 4.0f),
                         pitch = (basePitch * sentence.prosody.pitch).coerceIn(0.25f, 4.0f),
                         volume = sentence.prosody.volume,
+                        emotion = sentence.prosody.emotion,
                     )
 
                     val spokenText = if (polishNormalizationEnabled && languageIso1 == "pl") {

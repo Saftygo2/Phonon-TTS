@@ -662,4 +662,98 @@ class ExampleUnitTest {
             PolishTextNormalizer.normalize("System KSeF i umowy B2B, kot oraz kotek.", dict),
         )
     }
+
+    @Test
+    fun emotionTextAnalyzerDetectsInquitLexiconAndDynamicLiteraryPacing() {
+        // 1. Inquity sterujące emocją całej linii dialogowej (nawet przy ! lub ? w wypowiedzi)
+        assertEquals(Emotion.WHISPER, EmotionTextAnalyzer.classifyEmotion("— Nie wierzę w to — wyszeptała drżącym głosem."))
+        assertEquals(Emotion.WHISPER, EmotionTextAnalyzer.classifyEmotion("— Nie wierzę w to! — wyszeptała drżącym głosem."))
+        assertEquals(Emotion.WHISPER, EmotionTextAnalyzer.classifyEmotion("— Zostań tu — dodał półgłosem w tajemnicy."))
+        assertEquals(Emotion.ANGER, EmotionTextAnalyzer.classifyEmotion("— Wyjdź stąd — warknął wściekle."))
+        assertEquals(Emotion.ANGER, EmotionTextAnalyzer.classifyEmotion("— Dosyć — syknęła gniewnie."))
+        assertEquals(Emotion.ANGER, EmotionTextAnalyzer.classifyEmotion("— Stój! — rzucił ostro."))
+        assertEquals(Emotion.SADNESS, EmotionTextAnalyzer.classifyEmotion("— Nie ma już nadziei — szepnęła ze łzami."))
+        assertEquals(Emotion.SADNESS, EmotionTextAnalyzer.classifyEmotion("— Trudno — mruknął ponuro."))
+        assertEquals(Emotion.SADNESS, EmotionTextAnalyzer.classifyEmotion("— Nie dam rady — westchnęła z rezygnacją i zmęczonym głosem."))
+        assertEquals(Emotion.SADNESS, EmotionTextAnalyzer.classifyEmotion("— Odejdź — powiedział cicho."))
+        assertEquals(Emotion.JOY, EmotionTextAnalyzer.classifyEmotion("— Naprawdę?! — roześmiała się wesoło."))
+        assertEquals(Emotion.JOY, EmotionTextAnalyzer.classifyEmotion("— Udało się! — zawołał radośnie."))
+        assertEquals(Emotion.JOY, EmotionTextAnalyzer.classifyEmotion("— Zobaczymy — uśmiechnął się szeroko."))
+        // Nie dopasowuje "ostro" wewnątrz "ostrożnie"
+        assertEquals(Emotion.NEUTRAL, EmotionTextAnalyzer.classifyEmotion("— Przejdźmy ostrożnie — powiedział."))
+
+        // 2. Scena akcji: seria krótkich zdań (< 35 znaków) -> speed = 1.05f, pause = 100 ms (nie są sklejane)
+        val actionText = "Otworzył drzwi. Spojrzał w mrok. Ktoś tam stał. Serce zabiło szybciej.\n"
+        val actionResult = EmotionTextAnalyzer.analyze(actionText, paragraphPauseMs = 300)
+        assertEquals(4, actionResult.size)
+        for (segment in actionResult) {
+            assertEquals(1.05f, segment.prosody.speed, 0.001f)
+            assertEquals(100, segment.prosody.pauseAfterMs)
+        }
+
+        // 3. Długi opis literacki (> 150 znaków, profil NEUTRAL) -> lektorskie zwolnienie 0.96f
+        val longNarration = "Stary, drewniany dworek stał na końcu krętej alei otoczonej rozłożystymi lipami, których korony rzucały głębokie cienie na spękane kamienne schody prowadzące do głównych drzwi wejściowych."
+        assertTrue(longNarration.length > 150)
+        val longResult = EmotionTextAnalyzer.analyze(longNarration)
+        assertEquals(1, longResult.size)
+        assertEquals(Emotion.NEUTRAL, longResult[0].prosody.emotion)
+        assertEquals(0.96f, longResult[0].prosody.speed, 0.001f)
+    }
+
+    @Test
+    fun polishNormalizerAddsConversationalHesitationPausesAndStabilizesPunctuation() {
+        assertEquals("Hmm... nie wiem.", PolishTextNormalizer.normalize("Hmm nie wiem."))
+        assertEquals("Eee... zapomniałem o tym.", PolishTextNormalizer.normalize("— Eee zapomniałem o tym."))
+        assertEquals(
+            "No cóż... musimy iść. Wiesz... to ważne. Słuchaj... poczekaj. Chwileczkę... sprawdzę. Zaraz... wracam. Cóż... stało się.",
+            PolishTextNormalizer.normalize("No cóż musimy iść. Wiesz to ważne. Słuchaj poczekaj. Chwileczkę sprawdzę. Zaraz wracam. Cóż stało się."),
+        )
+        // Gdy interpunkcja już istnieje, nie dubluje wielokropka
+        assertEquals("Hmm, nie wiem. Słuchaj! To ważne.", PolishTextNormalizer.normalize("Hmm, nie wiem. Słuchaj! To ważne."))
+        // Normalizacja wielokrotnych znaków interpunkcyjnych
+        assertEquals("Co? Naprawdę? Stój! Cisza...", PolishTextNormalizer.normalize("Co?! Naprawdę!? Stój!!! Cisza....."))
+    }
+
+    @Test
+    fun sonicProcessorAppliesIntimateWarmthIirFilterOnlyForWhisperAndSadness() {
+        val sampleRate = 24000
+        val impulse = shortArrayOf(10000, 0, 0)
+
+        // WHISPER i SADNESS stosują lekki filtr IIR (0.85 * x[i] + 0.15 * y[i-1])
+        val whisperOut = SonicAudioProcessor.process(
+            samples = impulse,
+            sampleRate = sampleRate,
+            speed = 1.0f,
+            volume = 1.0f,
+            emotion = Emotion.WHISPER,
+        )
+        assertEquals(8500.toShort(), whisperOut[0])
+        assertEquals(1275.toShort(), whisperOut[1])
+        assertEquals(191.toShort(), whisperOut[2])
+
+        val sadnessOut = SonicAudioProcessor.process(
+            samples = impulse,
+            sampleRate = sampleRate,
+            speed = 1.0f,
+            volume = 1.0f,
+            emotion = Emotion.SADNESS,
+        )
+        assertEquals(8500.toShort(), sadnessOut[0])
+        assertEquals(1275.toShort(), sadnessOut[1])
+        assertEquals(191.toShort(), sadnessOut[2])
+
+        // NEUTRAL, JOY oraz ANGER omijają filtr IIR (bit-exact przy speed=1.0, volume=1.0)
+        for (noFilterEmotion in listOf(Emotion.NEUTRAL, Emotion.JOY, Emotion.ANGER)) {
+            val out = SonicAudioProcessor.process(
+                samples = impulse,
+                sampleRate = sampleRate,
+                speed = 1.0f,
+                volume = 1.0f,
+                emotion = noFilterEmotion,
+            )
+            assertEquals(10000.toShort(), out[0])
+            assertEquals(0.toShort(), out[1])
+            assertEquals(0.toShort(), out[2])
+        }
+    }
 }

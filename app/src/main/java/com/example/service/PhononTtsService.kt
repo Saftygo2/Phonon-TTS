@@ -190,6 +190,7 @@ class PhononTtsService : TextToSpeechService() {
                     speedFactor = effectiveSpeed,
                     pitchFactor = effectivePitch,
                     volumeFactor = sentence.prosody.volume,
+                    emotion = sentence.prosody.emotion,
                     polishNormalizationEnabled = prefs.polishNormalizationEnabled,
                     customDictionary = prefs.customDictionary.associate { it.original to it.phonetic },
                     cancelToken = cancelToken,

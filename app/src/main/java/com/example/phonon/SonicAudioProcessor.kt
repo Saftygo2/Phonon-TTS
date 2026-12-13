@@ -24,14 +24,16 @@ class SonicAudioProcessor(
     speed: Float = 1.0f,
     @Suppress("UNUSED_PARAMETER") pitch: Float = 1.0f,
     volume: Float = 1.0f,
+    val emotion: Emotion = Emotion.NEUTRAL,
 ) {
     val speedFactor: Float = speed.coerceIn(0.25f, 4.0f)
     val pitchFactor: Float = 1.0f
     val volumeFactor: Float = volume.coerceIn(0.0f, 2.5f)
+    val warmthFilterEnabled: Boolean = emotion == Emotion.WHISPER || emotion == Emotion.SADNESS
 
     private val skipWsola: Boolean = abs(speedFactor - 1.0f) < EPSILON
     private val skipVolume: Boolean = abs(volumeFactor - 1.0f) < 0.005f
-    private val bypassAll: Boolean = skipWsola && skipVolume
+    private val bypassAll: Boolean = skipWsola && skipVolume && !warmthFilterEnabled
 
     private val winSize: Int = ((sampleRate * 0.040f).toInt() and 0x7FFFFFFE).coerceIn(256, 2048)
     private val halfWin: Int = winSize / 2
@@ -66,6 +68,7 @@ class SonicAudioProcessor(
     private var pcmByteScratch = ByteArray(max(winSize * 8, 16384))
     private var pcmShortScratch = ShortArray(max(winSize * 4, 8192))
     private var pcmShortScratchToFloatBuf = FloatArray(0)
+    private var prevWarmthSample = 0f
 
     fun reset() {
         inLen = 0
@@ -79,6 +82,7 @@ class SonicAudioProcessor(
         totalStreamSamples = 0L
         fadeTailLen = 0
         fadeTailBuf.fill(0f)
+        prevWarmthSample = 0f
     }
 
     /**
@@ -148,8 +152,13 @@ class SonicAudioProcessor(
             val out = ShortArray(length)
             val vol = volumeFactor
             val applyEdgeFade = length >= fadeSamples * 4
+            var prev = 0f
             for (i in 0 until length) {
                 var sample = samples[i] * vol
+                if (warmthFilterEnabled) {
+                    sample = 0.85f * sample + 0.15f * prev
+                    prev = sample
+                }
                 if (applyEdgeFade) {
                     if (i < fadeSamples) {
                         sample *= (i.toFloat() / fadeSamples)
@@ -177,8 +186,13 @@ class SonicAudioProcessor(
         val fadeLen = min(fadeSamples, total)
         val vol = volumeFactor
         val out = ShortArray(total)
+        var prev = 0f
         for (i in 0 until total) {
             var v = if (skipVolume) wsolaOutBuf[i] else wsolaOutBuf[i] * vol
+            if (warmthFilterEnabled) {
+                v = 0.85f * v + 0.15f * prev
+                prev = v
+            }
             if (applyEdgeFade) {
                 if (i < fadeLen) {
                     v *= (i.toFloat() / fadeLen)
@@ -255,6 +269,16 @@ class SonicAudioProcessor(
                 for (i in 0 until stageLen) {
                     finalFloatBuf[i] = (stageSrc[i] * vol).coerceIn(-1f, 1f)
                 }
+            }
+            // Ciepły filtr dolnoprzepustowy IIR dla profilów WHISPER i SADNESS (łagodzenie sybilantów)
+            if (warmthFilterEnabled) {
+                var prev = prevWarmthSample
+                for (i in 0 until stageLen) {
+                    val filtered = 0.85f * finalFloatBuf[i] + 0.15f * prev
+                    finalFloatBuf[i] = filtered
+                    prev = filtered
+                }
+                prevWarmthSample = prev
             }
             // Liniowy fade-in na samym początku fragmentu (5 ms = 120 próbek przy 24 kHz)
             var i = 0
@@ -502,11 +526,13 @@ class SonicAudioProcessor(
             speed: Float = 1.0f,
             pitch: Float = 1.0f,
             volume: Float = 1.0f,
+            emotion: Emotion = Emotion.NEUTRAL,
         ): ShortArray = SonicAudioProcessor(
             sampleRate = sampleRate,
             speed = speed,
             pitch = pitch,
             volume = volume,
+            emotion = emotion,
         ).processShortBuffer(samples)
 
         /**
@@ -518,6 +544,7 @@ class SonicAudioProcessor(
             speed: Float = 1.0f,
             pitch: Float = 1.0f,
             volume: Float = 1.0f,
+            emotion: Emotion = Emotion.NEUTRAL,
         ): FloatArray {
             if (samples.isEmpty()) return EMPTY_FLOAT
             val processor = SonicAudioProcessor(
@@ -525,6 +552,7 @@ class SonicAudioProcessor(
                 speed = speed,
                 pitch = pitch,
                 volume = volume,
+                emotion = emotion,
             )
             val head = processor.processFloat(samples)
             val tail = processor.flushFloat()
