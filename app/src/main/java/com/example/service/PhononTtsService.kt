@@ -191,6 +191,7 @@ class PhononTtsService : TextToSpeechService() {
                     pitchFactor = effectivePitch,
                     volumeFactor = sentence.prosody.volume,
                     polishNormalizationEnabled = prefs.polishNormalizationEnabled,
+                    customDictionary = prefs.customDictionary.associate { it.original to it.phonetic },
                     cancelToken = cancelToken,
                     onPcm16 = { bytes, byteCount ->
                         !isStopped && sendBufferToCallback(callback, bytes, byteCount, maxBuffer, cancelToken)

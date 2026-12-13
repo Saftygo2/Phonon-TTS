@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDownload
@@ -29,6 +30,7 @@ import androidx.compose.material.icons.rounded.PauseCircleOutline
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Spellcheck
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
@@ -82,6 +84,10 @@ fun VoicesSettingsTab(
     onAutoProsodyEnabledChange: (Boolean) -> Unit,
     onExpressionIntensityChange: (Int) -> Unit,
     onPolishNormalizationEnabledChange: (Boolean) -> Unit,
+    onCustomDictOriginalChange: (String) -> Unit,
+    onCustomDictPhoneticChange: (String) -> Unit,
+    onAddCustomDictRule: () -> Unit,
+    onRemoveCustomDictRule: (String) -> Unit,
     onSelectDialogueVoice: (String?) -> Unit,
     onSelectVoice: (String) -> Unit,
     onPreviewVoice: (String) -> Unit,
@@ -355,6 +361,140 @@ fun VoicesSettingsTab(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 1c. Własny słownik wymowy
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                shape = MaterialTheme.shapes.large,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            Icons.Rounded.Spellcheck,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Text("Własny słownik wymowy", style = MaterialTheme.typography.titleMedium)
+                    }
+                    Text(
+                        "Dopisz własne skróty, nazwy lub akronimy przed wbudowaną normalizacją (działa w odtwarzaczu testowym oraz w systemowym silniku TTS).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+
+                    OutlinedTextField(
+                        value = state.customDictOriginalInput,
+                        onValueChange = onCustomDictOriginalChange,
+                        label = { Text("Tekst oryginalny") },
+                        placeholder = { Text("np. KSeF") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("custom_dict_original_input"),
+                        shape = MaterialTheme.shapes.medium,
+                    )
+
+                    OutlinedTextField(
+                        value = state.customDictPhoneticInput,
+                        onValueChange = onCustomDictPhoneticChange,
+                        label = { Text("Wymowa fonetyczna") },
+                        placeholder = { Text("np. ka-sef") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("custom_dict_phonetic_input"),
+                        shape = MaterialTheme.shapes.medium,
+                    )
+
+                    Button(
+                        onClick = onAddCustomDictRule,
+                        enabled = state.customDictOriginalInput.isNotBlank() &&
+                            state.customDictPhoneticInput.isNotBlank(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("add_custom_dict_rule_button"),
+                    ) {
+                        Icon(
+                            Icons.Rounded.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Dodaj")
+                    }
+
+                    if (state.customDictionary.isEmpty()) {
+                        Text(
+                            "Brak zapisanych reguł. Dodaj pierwsze słowo powyżej.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            state.customDictionary.forEach { rule ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                    shape = MaterialTheme.shapes.medium,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 12.dp, top = 4.dp, bottom = 4.dp, end = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .padding(vertical = 6.dp),
+                                        ) {
+                                            Text(
+                                                rule.original,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                "→ ${rule.phonetic}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { onRemoveCustomDictRule(rule.original) },
+                                            modifier = Modifier.testTag("delete_custom_dict_rule_${rule.original}"),
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.DeleteOutline,
+                                                contentDescription = "Usuń regułę ${rule.original}",
+                                                tint = MaterialTheme.colorScheme.error,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

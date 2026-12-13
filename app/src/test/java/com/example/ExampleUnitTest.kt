@@ -611,4 +611,55 @@ class ExampleUnitTest {
             PolishTextNormalizer.normalize("portal.eu, fundacja.org, serwer.net, urzad.gov, uczelnia.edu, serwis.info, aplikacja.io, model.ai, prasa.de, news.uk"),
         )
     }
+
+    @Test
+    fun polishNormalizerHandlesPressDatesDottedOrdinalsAbbreviationsAndCodes() {
+        // Dni z nazwą miesiąca bez roku
+        assertEquals("piętnastego grudnia", PolishTextNormalizer.normalize("15 grudnia"))
+        assertEquals("pierwszego maja", PolishTextNormalizer.normalize("1. maja"))
+
+        // Liczebniki porządkowe z kropką przed rzeczownikiem (w tym złożone frazy z przyimkiem)
+        assertEquals("trzynastej generacji", PolishTextNormalizer.normalize("13. generacji"))
+        assertEquals("po sześćdziesiątym piątym roku życia", PolishTextNormalizer.normalize("po 65. roku życia"))
+        assertEquals("do dwudziestego piątego roku życia", PolishTextNormalizer.normalize("do 25. roku życia"))
+
+        // Skróty prasowe i urzędowe
+        assertEquals("piętnaście procent Polaków", PolishTextNormalizer.normalize("15 proc. Polaków"))
+        assertEquals("trzydzieści procent", PolishTextNormalizer.normalize("30 proc"))
+        assertEquals(
+            "w sprawie do spraw tak zwany bieżącego miesiąca bieżącego roku ubiegłego",
+            PolishTextNormalizer.normalize("ws. ds. tzw. bm. br. ub."),
+        )
+        assertEquals(
+            "Orlen es-a, ka-gie-ha-em es-a, Alfa spółka z ograniczoną odpowiedzialnością",
+            PolishTextNormalizer.normalize("Orlen S.A., KGHM SA, Alfa Sp. z o.o."),
+        )
+
+        // Odmiana tys./mln/mld po liczbach dziesiętnych
+        assertEquals("jeden i osiem dziesiątych miliona złotych", PolishTextNormalizer.normalize("1,8 mln zł"))
+        assertEquals("cztery i trzy dziesiąte tysiąca seniorów", PolishTextNormalizer.normalize("4,3 tys. seniorów"))
+
+        // Kody i oznaczenia z myślnikiem lub plusem (przed regułą liczb ujemnych)
+        assertEquals(
+            "kowid dziewiętnaście, u-es-be ce, ef jeden, fał osiem, ka-sef",
+            PolishTextNormalizer.normalize("COVID-19, USB-C, F1, V8, KSeF"),
+        )
+        assertEquals(
+            "pięćset plus, osiemset plus, osiemnaście plus, sześćdziesiąt plus dwa",
+            PolishTextNormalizer.normalize("500+, 800+, 18+, 60+ 2"),
+        )
+    }
+
+    @Test
+    fun polishNormalizerAppliesCustomPronunciationDictionaryWithWholeWords() {
+        val dict = mapOf(
+            "KSeF" to "własny ka-sef",
+            "B2B" to "bi-tu-bi",
+            "kot" to "piesek",
+        )
+        assertEquals(
+            "System własny ka-sef i umowy bi-tu-bi, piesek oraz kotek.",
+            PolishTextNormalizer.normalize("System KSeF i umowy B2B, kot oraz kotek.", dict),
+        )
+    }
 }

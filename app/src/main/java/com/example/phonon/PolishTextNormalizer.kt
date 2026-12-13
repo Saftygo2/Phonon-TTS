@@ -4,13 +4,14 @@ package com.example.phonon
  * Kompleksowy normalizator języka polskiego uruchamiany przed natywnym `ptts-ffi`.
  *
  * Moduły uruchamiane są w ściśle określonej kolejności:
+ * 0. Własny słownik wymowy użytkownika (dopasowanie całych słów na samym początku)
  * 1. [WebAndSymbolNormalizer] — linki URL, e-maile, waluty symboliczne i symbole specjalne
- * 2. [DateAndNumberNormalizer] — daty DD.MM.RRRR, lata z `r.`/`roku`, godziny HH:MM
+ * 2. [DateAndNumberNormalizer] — daty DD.MM.RRRR, dni z miesiącem, lata z `r.`/`roku`, godziny HH:MM
  * 3. [RomanNumeralNormalizer] — liczby rzymskie I–XXX w kontekście gramatycznym
  * 4. [PrepositionalOrdinalNormalizer] — liczebniki porządkowe po przyimkach (miejscownik i dopełniacz)
- * 5. [OrdinalNumberNormalizer] — liczebniki porządkowe 1–999 w mianowniku/bierniku
- * 6. [UnitAndCurrencyNormalizer] + [MathAndRangeNormalizer] — jednostki, ułamki dziesiętne, zakresy i liczby ujemne
- * 7. [AbbreviationExpander] — skróty redakcyjne, tytuły i liczebniki skrócone
+ * 5. [OrdinalNumberNormalizer] — liczebniki porządkowe 1–999 z kropką i bez kropki
+ * 6. [CodeAndDesignationNormalizer] + [UnitAndCurrencyNormalizer] + [MathAndRangeNormalizer] — kody, jednostki, ułamki, zakresy i liczby ujemne
+ * 7. [AbbreviationExpander] — skróty redakcyjne, prasowe, urzędowe i tytuły
  * 8. [AcronymNormalizer] + [LoanwordPhoneticNormalizer] — skrótowce oraz fonetyka nazw obcych
  * 9. [DashAndPauseNormalizer] + czyszczenie sierot typograficznych i wielokrotnych spacji
  */
@@ -18,13 +19,18 @@ object PolishTextNormalizer {
     private val MULTI_SPACE_REGEX = Regex("[ \\t\\u00A0\\u202F\\u2007\\u200B]+")
     private val ORPHAN_CONJUNCTION_REGEX = Regex("""(?<![\p{L}\d-])([wziaouWZIAOU])\s+(?=\S)""")
 
-    fun normalize(text: String): String {
+    fun normalize(
+        text: String,
+        customDictionary: Map<String, String> = emptyMap(),
+    ): String {
         if (text.isBlank()) return text
-        var result = WebAndSymbolNormalizer.normalize(text)
+        var result = applyCustomDictionary(text, customDictionary)
+        result = WebAndSymbolNormalizer.normalize(result)
         result = DateAndNumberNormalizer.normalize(result)
         result = RomanNumeralNormalizer.normalize(result)
         result = PrepositionalOrdinalNormalizer.normalize(result)
         result = OrdinalNumberNormalizer.normalize(result)
+        result = CodeAndDesignationNormalizer.normalize(result)
         result = UnitAndCurrencyNormalizer.normalizeUnitsAndCurrencies(result)
         result = MathAndRangeNormalizer.normalize(result)
         result = UnitAndCurrencyNormalizer.normalizeStandaloneNumbers(result)
@@ -34,6 +40,37 @@ object PolishTextNormalizer {
         result = DashAndPauseNormalizer.normalize(result)
         result = ORPHAN_CONJUNCTION_REGEX.replace(result, "$1 ")
         return MULTI_SPACE_REGEX.replace(result, " ").trim()
+    }
+
+    fun applyCustomDictionary(text: String, customDictionary: Map<String, String>): String {
+        if (text.isBlank() || customDictionary.isEmpty()) return text
+        var result = text
+        val entries = customDictionary.entries
+            .mapNotNull { (rawKey, rawVal) ->
+                val key = rawKey.trim()
+                val value = rawVal.trim()
+                if (key.isEmpty() || value.isEmpty()) null else key to value
+            }
+            .sortedByDescending { it.first.length }
+
+        for ((key, phonetic) in entries) {
+            val leftBoundary = if (key.first().isLetterOrDigit()) {
+                """(?<![\p{L}\d])"""
+            } else {
+                """(?<=^|\s|[(\["'„—–-])"""
+            }
+            val rightBoundary = if (key.last().isLetterOrDigit()) {
+                """(?![\p{L}\d])"""
+            } else {
+                """(?=$|\s|[.,!?;:)\]"'”»…—–-])"""
+            }
+            val regex = Regex(
+                "$leftBoundary${Regex.escape(key)}$rightBoundary",
+                RegexOption.IGNORE_CASE,
+            )
+            result = regex.replace(result) { phonetic }
+        }
+        return result
     }
 
     // -------------------------------------------------------------------------
@@ -80,6 +117,8 @@ object PolishTextNormalizer {
         private val DEGREE_STANDALONE_REGEX = Regex("""°(?!\s*[CcFf]\b)""")
         private val SPACE_BEFORE_PUNCT_REGEX = Regex("""[ \t]+(\.(?!\.)|[,;!?)\]])""")
 
+        private val STANDALONE_PLUS_SYMBOL_REGEX = Regex("""(?<!\d)\+|(?<=\d)\+(?=\d)""")
+
         fun normalize(text: String): String {
             var res = URL_REGEX.replace(text) { match ->
                 normalizeUrlMatch(match.groupValues[1])
@@ -107,9 +146,9 @@ object PolishTextNormalizer {
             res = M2_REGEX.replace(res, " metrów kwadratowych ")
             res = M3_REGEX.replace(res, " metrów sześciennych ")
             res = DEGREE_STANDALONE_REGEX.replace(res, " stopni ")
+            res = STANDALONE_PLUS_SYMBOL_REGEX.replace(res, " plus ")
             res = res
                 .replace("&", " i ")
-                .replace("+", " plus ")
                 .replace("=", " równa się ")
                 .replace("€", " euro ")
                 .replace("$", " dolarów ")
@@ -163,12 +202,29 @@ object PolishTextNormalizer {
     }
 
     // -------------------------------------------------------------------------
-    // 1. Skróty redakcyjne i tytuły
+    // 7. Skróty redakcyjne, prasowe, urzędowe i tytuły
     // -------------------------------------------------------------------------
     object AbbreviationExpander {
-        // Najpierw skróty wielokropkowe i symbol §
+        // Najpierw skróty wielokropkowe, spółki i symbol §
         private val SECTION_SIGN_REGEX = Regex("""§\s*""")
         private val M_IN_REGEX = Regex("""(?<!\p{L})m\.in\.""", RegexOption.IGNORE_CASE)
+        private val SP_Z_OO_REGEX = Regex(
+            """(?<!\p{L})sp\.\s*z\s*o\.?\s*o\.?(?!\p{L})""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val SA_DOTTED_REGEX = Regex("""(?<!\p{L})S\.A\.(?!\p{L})""", RegexOption.IGNORE_CASE)
+        private val SA_AFTER_COMPANY_REGEX = Regex(
+            """(?<=(?:\p{Lu}[\p{L}\d.-]{0,30}|["»”])\s{1,3})SA(?!\p{L})""",
+        )
+        private val PROC_DOTTED_REGEX = Regex("""(?<!\p{L})proc\.(?!\p{L})""", RegexOption.IGNORE_CASE)
+        private val PROC_AFTER_NUMBER_REGEX = Regex(
+            """(?<!\p{L})(zero|jeden|dwa|trzy|cztery|pięć|sześć|siedem|osiem|dziewięć|dziesięć|\p{L}*naście|dwadzieścia|\p{L}*dzieści|\p{L}*dziesiąt|sto|dwieście|\p{L}*sta|\p{L}*set|tysiąc\p{L}*|milion\p{L}*|miliard\p{L}*|dziesiąt\p{L}*|setn\p{L}*|tysięczn\p{L}*)\s+(proc)(?!\p{L}|\.)""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val SCALED_ZLOTY_REGEX = Regex(
+            """(?<!\p{L})(tysięcy|tysiąca|milionów|miliona|miliardów|miliarda)\s+zł\.?(?!\p{L})""",
+            RegexOption.IGNORE_CASE,
+        )
 
         // Skróty z obowiązkową kropką (dopasowanie niezależne od wielkości liter)
         private val DOTTED_ABBREVIATIONS: List<Pair<Regex, String>> = listOf(
@@ -176,7 +232,13 @@ object PolishTextNormalizer {
             Regex("""(?<!\p{L})itd\.""", RegexOption.IGNORE_CASE) to "i tak dalej",
             Regex("""(?<!\p{L})itp\.""", RegexOption.IGNORE_CASE) to "i tym podobne",
             Regex("""(?<!\p{L})tzn\.""", RegexOption.IGNORE_CASE) to "to znaczy",
+            Regex("""(?<!\p{L})tzw\.""", RegexOption.IGNORE_CASE) to "tak zwany",
             Regex("""(?<!\p{L})tj\.""", RegexOption.IGNORE_CASE) to "to jest",
+            Regex("""(?<!\p{L})ws\.""", RegexOption.IGNORE_CASE) to "w sprawie",
+            Regex("""(?<!\p{L})ds\.""", RegexOption.IGNORE_CASE) to "do spraw",
+            Regex("""(?<!\p{L})bm\.""", RegexOption.IGNORE_CASE) to "bieżącego miesiąca",
+            Regex("""(?<!\p{L})br\.""", RegexOption.IGNORE_CASE) to "bieżącego roku",
+            Regex("""(?<!\p{L})ub\.""", RegexOption.IGNORE_CASE) to "ubiegłego",
             Regex("""(?<!\p{L})cz\.""", RegexOption.IGNORE_CASE) to "część",
             Regex("""(?<!\p{L})rozdz\.""", RegexOption.IGNORE_CASE) to "rozdział",
             Regex("""(?<!\p{L})str\.""", RegexOption.IGNORE_CASE) to "strona",
@@ -212,8 +274,17 @@ object PolishTextNormalizer {
 
         fun normalize(text: String): String {
             var res = SECTION_SIGN_REGEX.replace(text, "paragraf ")
+            res = SP_Z_OO_REGEX.replace(res, "spółka z ograniczoną odpowiedzialnością")
+            res = SA_DOTTED_REGEX.replace(res, "es-a")
+            res = SA_AFTER_COMPANY_REGEX.replace(res, "es-a")
             res = M_IN_REGEX.replace(res) { match ->
                 preserveLeadingCapital(match.value, "między innymi")
+            }
+            res = PROC_DOTTED_REGEX.replace(res) { match ->
+                preserveLeadingCapital(match.value, "procent")
+            }
+            res = PROC_AFTER_NUMBER_REGEX.replace(res) { match ->
+                "${match.groupValues[1]} ${preserveLeadingCapital(match.groupValues[2], "procent")}"
             }
             res = PLAC_ABBREVIATION_REGEX.replace(res) { match ->
                 "${preserveLeadingCapital(match.value, "plac")} "
@@ -227,6 +298,9 @@ object PolishTextNormalizer {
                 res = regex.replace(res) { match ->
                     preserveLeadingCapital(match.value, replacement)
                 }
+            }
+            res = SCALED_ZLOTY_REGEX.replace(res) { match ->
+                "${match.groupValues[1]} złotych"
             }
             return res
         }
@@ -442,6 +516,12 @@ object PolishTextNormalizer {
             RegexOption.IGNORE_CASE,
         )
 
+        // Dni z nazwą miesiąca bez roku (np. "15 grudnia", "1. maja")
+        private val DAY_MONTH_REGEX = Regex(
+            """(?<![\p{L}\d.,–-])(0?[1-9]|[12]\d|3[01])\.?\s+(stycznia|lutego|marca|kwietnia|maja|czerwca|lipca|sierpnia|września|października|listopada|grudnia)(?!\p{L})""",
+            RegexOption.IGNORE_CASE,
+        )
+
         private val MONTHS_GENITIVE = arrayOf(
             "", "stycznia", "lutego", "marca", "kwietnia", "maja", "czerwca",
             "lipca", "sierpnia", "września", "października", "listopada", "grudnia",
@@ -529,6 +609,12 @@ object PolishTextNormalizer {
 
                 val prefix = if (prep.isNotEmpty()) "$prep " else ""
                 "$prefix$godzOut$hourWord$minutePart"
+            }
+
+            res = DAY_MONTH_REGEX.replace(res) { match ->
+                val day = match.groupValues[1].toIntOrNull() ?: return@replace match.value
+                val month = match.groupValues[2]
+                "${PolishNumberWords.ordinalMasculineGenitive(day)} $month"
             }
 
             return res
@@ -669,12 +755,17 @@ object PolishTextNormalizer {
             "miejscu", "piętrze", "okrążeniu", "zadaniu", "pytaniu", "zdaniu",
             "wydaniu", "spotkaniu", "podejściu", "stuleciu", "tysiącleciu",
             "półroczu", "ćwierćwieczu", "województwie", "święcie", "oknie",
+            "pokoleniu", "progu", "pułapie", "powiecie", "szczycie",
         )
 
         private val FEMININE_OBLIQUE_NOUNS = setOf(
             "rocznicy", "minucie", "sekundzie", "godzinie", "klasie", "lidze",
             "rundzie", "turze", "połowie", "ćwiartce", "strefie", "nagrodzie",
             "lokacie", "zmianie", "próbie", "gwiazdce", "stronie",
+            "generacji", "kadencji", "kolejki", "kolejce", "wersji", "edycji",
+            "sesji", "komisji", "dywizji", "brygady", "brygadzie", "armii",
+            "dekady", "dekadzie", "kategorii", "pozycji", "alei", "ulicy",
+            "dzielnicy", "gminy", "gminie", "próby", "szansy",
         )
 
         private val LABEL_NOUNS_BEFORE_CARDINAL: Set<String> =
@@ -682,6 +773,18 @@ object PolishTextNormalizer {
                 "tabela", "rysunek", "artykuł", "ustęp", "paragraf",
                 "dział", "załącznik", "wykres", "schemat",
             )
+
+        private val NON_NOUN_AFTER_DOT_STOPWORDS = setOf(
+            "i", "oraz", "lub", "albo", "czy", "a", "ale", "lecz", "że", "bo", "gdy",
+            "jak", "to", "jest", "był", "była", "było", "są", "będzie", "ma", "mają",
+            "w", "we", "z", "ze", "na", "do", "od", "po", "o", "u", "za", "nad",
+            "pod", "przed", "przez", "przy", "dla", "bez", "około", "proc", "tys",
+            "mln", "mld", "zł", "gr",
+        )
+
+        private val FEMININE_OBLIQUE_SUFFIX_REGEX = Regex(
+            """.*(?:cji|sji|zji|rii|nii|kii)$""",
+        )
 
         fun normalize(text: String): String = ORDINAL_NOUN_REGEX.replace(text) { match ->
             val prep = match.groupValues[1]
@@ -691,9 +794,14 @@ object PolishTextNormalizer {
             val number = match.groupValues[2].toIntOrNull() ?: return@replace match.value
             if (number !in 1..999) return@replace match.value
 
+            val hasDot = match.value.trimStart().drop(if (prep.isNotEmpty()) prep.length else 0).trimStart().let {
+                val afterNum = it.dropWhile { ch -> ch.isDigit() }
+                afterNum.startsWith(".")
+            }
+
             val noun = match.groupValues[3]
             val nounLower = noun.lowercase()
-            val gender = resolveGender(nounLower, prep.lowercase()) ?: return@replace match.value
+            val gender = resolveGender(nounLower, prep.lowercase(), hasDot) ?: return@replace match.value
 
             val ordinalWord = when (gender) {
                 OrdinalGender.MASCULINE -> PolishNumberWords.ordinalUpTo999Masculine(number)
@@ -716,7 +824,7 @@ object PolishTextNormalizer {
             return prevWord in LABEL_NOUNS_BEFORE_CARDINAL
         }
 
-        private fun resolveGender(nounLower: String, prepLower: String): OrdinalGender? = when (nounLower) {
+        private fun resolveGender(nounLower: String, prepLower: String, hasDot: Boolean): OrdinalGender? = when (nounLower) {
             in FEMININE_ACCUSATIVE_NOUNS -> OrdinalGender.FEMININE_ACCUSATIVE
             "część" -> if (prepLower in setOf("na", "przez", "za")) {
                 OrdinalGender.FEMININE_ACCUSATIVE
@@ -728,7 +836,36 @@ object PolishTextNormalizer {
             in NEUTER_OR_PLURAL_NOUNS -> OrdinalGender.NEUTER_OR_PLURAL
             in MASC_NEUTER_LOCATIVE_NOUNS -> OrdinalGender.MASC_NEUTER_LOCATIVE
             in FEMININE_OBLIQUE_NOUNS -> OrdinalGender.FEMININE_OBLIQUE
-            else -> null
+            else -> if (hasDot && nounLower !in NON_NOUN_AFTER_DOT_STOPWORDS && FEMININE_OBLIQUE_SUFFIX_REGEX.matches(nounLower)) {
+                OrdinalGender.FEMININE_OBLIQUE
+            } else {
+                null
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 6a. Kody i oznaczenia z myślnikiem lub plusem (przed regułą liczb ujemnych)
+    // -------------------------------------------------------------------------
+    object CodeAndDesignationNormalizer {
+        private val COVID_19_REGEX = Regex("""(?<![\p{L}\d])COVID-19(?![\p{L}\d])""", RegexOption.IGNORE_CASE)
+        private val USB_C_REGEX = Regex("""(?<![\p{L}\d])USB-C(?![\p{L}\d])""", RegexOption.IGNORE_CASE)
+        private val F1_REGEX = Regex("""(?<![\p{L}\d])F1(?![\p{L}\d])""", RegexOption.IGNORE_CASE)
+        private val V8_REGEX = Regex("""(?<![\p{L}\d])V8(?![\p{L}\d])""", RegexOption.IGNORE_CASE)
+        private val KSEF_REGEX = Regex("""(?<![\p{L}\d])KSeF(?![\p{L}\d])""", RegexOption.IGNORE_CASE)
+        private val NUMBER_PLUS_REGEX = Regex("""(?<![\p{L}\d.,-])(\d+)\+(?!\d)""")
+
+        fun normalize(text: String): String {
+            var res = COVID_19_REGEX.replace(text, "kowid dziewiętnaście")
+            res = USB_C_REGEX.replace(res, "u-es-be ce")
+            res = F1_REGEX.replace(res, "ef jeden")
+            res = V8_REGEX.replace(res, "fał osiem")
+            res = KSEF_REGEX.replace(res, "ka-sef")
+            res = NUMBER_PLUS_REGEX.replace(res) { match ->
+                val n = match.groupValues[1].toLongOrNull() ?: return@replace match.value
+                "${PolishNumberWords.cardinalLong(n)} plus"
+            }
+            return res
         }
     }
 
@@ -900,6 +1037,10 @@ object PolishTextNormalizer {
             """(?<![\p{L}\d.,-])(?:(w\s+latach|lata|latach|od)\s+)?(0|[1-9]\d*)\s*[–-]\s*(0|[1-9]\d*)(?:\s*(km/h|km|cm|mm|kg|mg|GB|MB|ms|m|zł|gr|%|°\s*C|℃))?(?![.,]\d|\p{L}|\d|\s*[–-]\s*\d)""",
             RegexOption.IGNORE_CASE,
         )
+        private val DECIMAL_SCALED_REGEX = Regex(
+            """(?<![\p{L}\d.,])(-?(?:0|[1-9]\d*))[,.](\d+)\s*(tys\.|mln\.?|mld\.?)(?:\s*(zł\.?))?(?!\p{L})""",
+            RegexOption.IGNORE_CASE,
+        )
         private val DECIMAL_REGEX = Regex(
             """(?<![\p{L}\d.,])(-?(?:0|[1-9]\d*))[,.](\d+)(?![.,]\d|[\p{L}\d])""",
         )
@@ -930,6 +1071,28 @@ object PolishTextNormalizer {
                         unit.isNotEmpty() || isFollowedByCountedWord(text, match.range.last + 1) -> "$g1 do $g2$unitPart"
                         else -> "od $g1 do $g2"
                     }
+                }
+            }
+
+            res = DECIMAL_SCALED_REGEX.replace(res) { match ->
+                val rawWhole = match.groupValues[1]
+                val negative = rawWhole.startsWith("-")
+                val whole = rawWhole.removePrefix("-").toLongOrNull() ?: return@replace match.value
+                val fracStr = match.groupValues[2]
+                val scaleRaw = match.groupValues[3].lowercase().trimEnd('.')
+                val zlotyRaw = match.groupValues[4]
+
+                val decimalWords = formatDecimal(negative, whole, fracStr)
+                val scaleWord = when (scaleRaw) {
+                    "tys" -> "tysiąca"
+                    "mln" -> "miliona"
+                    "mld" -> "miliarda"
+                    else -> scaleRaw
+                }
+                if (zlotyRaw.isNotEmpty()) {
+                    "$decimalWords $scaleWord złotych"
+                } else {
+                    "$decimalWords $scaleWord"
                 }
             }
 

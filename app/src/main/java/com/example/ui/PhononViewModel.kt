@@ -8,6 +8,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.R
 import com.example.data.CatalogVoiceEntry
+import com.example.data.CustomPronunciationRule
 import com.example.data.DownloadProgress
 import com.example.data.InstalledModel
 import com.example.data.ModelCatalog
@@ -58,6 +59,9 @@ data class PhononUiState(
     val autoProsodyEnabled: Boolean = true,
     val expressionIntensityPercent: Int = EmotionTextAnalyzer.DEFAULT_EXPRESSION_INTENSITY_PERCENT,
     val polishNormalizationEnabled: Boolean = true,
+    val customDictionary: List<CustomPronunciationRule> = emptyList(),
+    val customDictOriginalInput: String = "",
+    val customDictPhoneticInput: String = "",
     val dialogueVoiceId: String? = null,
     val isSynthesizing: Boolean = false,
     val previewingVoiceName: String? = null,
@@ -163,6 +167,7 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
                         autoProsodyEnabled = prefs.autoProsodyEnabled,
                         expressionIntensityPercent = prefs.expressionIntensityPercent,
                         polishNormalizationEnabled = prefs.polishNormalizationEnabled,
+                        customDictionary = prefs.customDictionary,
                         catalogVoices = cachedVoices,
                     )
                 }
@@ -294,6 +299,43 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch { settingsStore.setPolishNormalizationEnabled(enabled) }
     }
 
+    fun updateCustomDictOriginalInput(value: String) {
+        _uiState.update { it.copy(customDictOriginalInput = value) }
+    }
+
+    fun updateCustomDictPhoneticInput(value: String) {
+        _uiState.update { it.copy(customDictPhoneticInput = value) }
+    }
+
+    fun addCustomPronunciationRule() {
+        val original = _uiState.value.customDictOriginalInput.trim()
+        val phonetic = _uiState.value.customDictPhoneticInput.trim()
+        if (original.isEmpty() || phonetic.isEmpty()) {
+            _uiState.update { it.copy(errorMessage = "Wpisz zarówno tekst oryginalny, jak i wymowę fonetyczną.") }
+            return
+        }
+        viewModelScope.launch {
+            settingsStore.addCustomPronunciationRule(original, phonetic)
+            _uiState.update {
+                it.copy(
+                    customDictOriginalInput = "",
+                    customDictPhoneticInput = "",
+                    statusMessage = "Dodano regułę wymowy: „$original” → „$phonetic”.",
+                    errorMessage = null,
+                )
+            }
+        }
+    }
+
+    fun removeCustomPronunciationRule(original: String) {
+        viewModelScope.launch {
+            settingsStore.removeCustomPronunciationRule(original)
+            _uiState.update {
+                it.copy(statusMessage = "Usunięto regułę dla „$original”.", errorMessage = null)
+            }
+        }
+    }
+
     fun selectDialogueVoice(voiceId: String?) {
         viewModelScope.launch {
             val modelId = _uiState.value.activeModel?.id ?: _uiState.value.activeModelId
@@ -420,6 +462,7 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
                     autoProsodyEnabled = if (previewVoiceTag == null) stateSnapshot.autoProsodyEnabled else false,
                     expressionIntensityPercent = stateSnapshot.expressionIntensityPercent,
                     polishNormalizationEnabled = stateSnapshot.polishNormalizationEnabled,
+                    customDictionary = stateSnapshot.customDictionary.associate { it.original to it.phonetic },
                     cancelToken = token,
                 )
                 _uiState.update { it.copy(lastMetrics = metrics) }

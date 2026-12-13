@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
 import org.json.JSONObject
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -25,6 +26,11 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 private val Context.phononDataStore: DataStore<Preferences> by preferencesDataStore(name = "phonon_settings")
+
+data class CustomPronunciationRule(
+    val original: String,
+    val phonetic: String,
+)
 
 data class AppPreferences(
     val hfToken: String = "",
@@ -38,6 +44,7 @@ data class AppPreferences(
     val autoProsodyEnabled: Boolean = true,
     val expressionIntensityPercent: Int = EmotionTextAnalyzer.DEFAULT_EXPRESSION_INTENSITY_PERCENT,
     val polishNormalizationEnabled: Boolean = true,
+    val customDictionary: List<CustomPronunciationRule> = emptyList(),
     val cachedVoicesJsonl: String = "",
 )
 
@@ -61,6 +68,7 @@ class SettingsStore(private val context: Context) {
         val AUTO_PROSODY_ENABLED = booleanPreferencesKey("auto_prosody_enabled")
         val EXPRESSION_INTENSITY_PERCENT = intPreferencesKey("expression_intensity_percent")
         val POLISH_NORMALIZATION_ENABLED = booleanPreferencesKey("polish_normalization_enabled")
+        val CUSTOM_DICTIONARY_JSON = stringPreferencesKey("custom_dictionary_json")
         val CACHED_VOICES_JSONL = stringPreferencesKey("cached_voices_jsonl")
     }
 
@@ -78,6 +86,7 @@ class SettingsStore(private val context: Context) {
             expressionIntensityPercent = (prefs[Keys.EXPRESSION_INTENSITY_PERCENT]
                 ?: EmotionTextAnalyzer.DEFAULT_EXPRESSION_INTENSITY_PERCENT).coerceIn(0, 150),
             polishNormalizationEnabled = prefs[Keys.POLISH_NORMALIZATION_ENABLED] ?: true,
+            customDictionary = parseCustomDictionary(prefs[Keys.CUSTOM_DICTIONARY_JSON]),
             cachedVoicesJsonl = prefs[Keys.CACHED_VOICES_JSONL].orEmpty(),
         )
     }
@@ -165,6 +174,27 @@ class SettingsStore(private val context: Context) {
         }
     }
 
+    suspend fun addCustomPronunciationRule(original: String, phonetic: String) {
+        val cleanOriginal = original.trim()
+        val cleanPhonetic = phonetic.trim()
+        if (cleanOriginal.isEmpty() || cleanPhonetic.isEmpty()) return
+        context.phononDataStore.edit { prefs ->
+            val current = parseCustomDictionary(prefs[Keys.CUSTOM_DICTIONARY_JSON])
+                .filterNot { it.original.equals(cleanOriginal, ignoreCase = true) }
+                .toMutableList()
+            current.add(0, CustomPronunciationRule(original = cleanOriginal, phonetic = cleanPhonetic))
+            prefs[Keys.CUSTOM_DICTIONARY_JSON] = encodeCustomDictionary(current)
+        }
+    }
+
+    suspend fun removeCustomPronunciationRule(original: String) {
+        context.phononDataStore.edit { prefs ->
+            val updated = parseCustomDictionary(prefs[Keys.CUSTOM_DICTIONARY_JSON])
+                .filterNot { it.original.equals(original, ignoreCase = true) }
+            prefs[Keys.CUSTOM_DICTIONARY_JSON] = encodeCustomDictionary(updated)
+        }
+    }
+
     suspend fun saveCachedVoicesJsonl(raw: String) {
         context.phononDataStore.edit { prefs ->
             prefs[Keys.CACHED_VOICES_JSONL] = raw
@@ -240,5 +270,34 @@ class SettingsStore(private val context: Context) {
         val obj = JSONObject()
         map.forEach { (k, v) -> obj.put(k, v) }
         return obj.toString()
+    }
+
+    private fun parseCustomDictionary(raw: String?): List<CustomPronunciationRule> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val array = JSONArray(raw)
+            buildList {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    val orig = obj.optString("original").trim()
+                    val phon = obj.optString("phonetic").trim()
+                    if (orig.isNotEmpty() && phon.isNotEmpty()) {
+                        add(CustomPronunciationRule(original = orig, phonetic = phon))
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodeCustomDictionary(rules: List<CustomPronunciationRule>): String {
+        val array = JSONArray()
+        rules.forEach { rule ->
+            array.put(
+                JSONObject()
+                    .put("original", rule.original)
+                    .put("phonetic", rule.phonetic),
+            )
+        }
+        return array.toString()
     }
 }

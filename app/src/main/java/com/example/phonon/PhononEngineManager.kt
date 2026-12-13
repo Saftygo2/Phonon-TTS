@@ -289,6 +289,7 @@ object PhononEngineManager {
         pitchFactor: Float,
         volumeFactor: Float,
         polishNormalizationEnabled: Boolean = true,
+        customDictionary: Map<String, String> = emptyMap(),
         cancelToken: AtomicBoolean,
         onPcm16: (bytes: ByteArray, byteCount: Int) -> Boolean,
     ): SynthesisMetrics {
@@ -297,7 +298,7 @@ object PhononEngineManager {
             val ready = loadOnFfiThread(modelId, modelDir)
             val tts = loadedTts ?: throw IllegalStateException("Brak załadowanego modelu")
             val finalSegmentText = if (polishNormalizationEnabled && languageIso1 == "pl") {
-                PolishTextNormalizer.normalize(segmentText)
+                PolishTextNormalizer.normalize(segmentText, customDictionary)
             } else {
                 segmentText
             }
@@ -371,6 +372,7 @@ object PhononEngineManager {
         autoProsodyEnabled: Boolean = true,
         expressionIntensityPercent: Int = EmotionTextAnalyzer.DEFAULT_EXPRESSION_INTENSITY_PERCENT,
         polishNormalizationEnabled: Boolean = true,
+        customDictionary: Map<String, String> = emptyMap(),
         cancelToken: AtomicBoolean,
     ): SynthesisMetrics {
         activeCancelFlag = cancelToken
@@ -449,7 +451,7 @@ object PhononEngineManager {
                     )
 
                     val spokenText = if (polishNormalizationEnabled && languageIso1 == "pl") {
-                        PolishTextNormalizer.normalize(sentence.text)
+                        PolishTextNormalizer.normalize(sentence.text, customDictionary)
                     } else {
                         sentence.text
                     }
