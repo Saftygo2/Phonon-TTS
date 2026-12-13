@@ -1,6 +1,5 @@
 package com.example.phonon
 
-import kotlin.math.max
 import kotlin.math.pow
 
 enum class Emotion {
@@ -17,7 +16,7 @@ data class ProsodyProfile(
     val speed: Float = 1.0f,
     val pitch: Float = 1.0f,
     val volume: Float = 1.0f,
-    val pauseAfterMs: Int = 150,
+    val pauseAfterMs: Int = 0,
 )
 
 data class AnalyzedSentence(
@@ -33,12 +32,14 @@ data class AnalyzedSentence(
  * (`<speak>`, `<prosody>`, `<break>`).
  */
 object EmotionTextAnalyzer {
-    const val DEFAULT_SENTENCE_PAUSE_MS = 150
+    const val DEFAULT_SENTENCE_PAUSE_MS = 0
     const val DEFAULT_EXPRESSION_INTENSITY_PERCENT = 100
+    const val MIN_SEGMENT_LENGTH = 40
 
     private val LINE_SPLIT_REGEX = Regex("\\r?\\n+")
     private val MULTI_SPACE_REGEX = Regex("[ \\t\\u00A0]+")
     private val SENTENCE_ENDINGS = setOf('.', '!', '?', ':', ';', '…')
+    private val DIALOGUE_DASHES = setOf('—', '–', '-')
     private val DIALOGUE_OPENERS = setOf('—', '–', '-', '„', '"', '«')
 
     // Polskie skróty zakończone kropką, które nie powinny kończyć zdania
@@ -97,38 +98,38 @@ object EmotionTextAnalyzer {
     fun baseProfileFor(emotion: Emotion): ProsodyProfile = when (emotion) {
         Emotion.ANGER -> ProsodyProfile(
             emotion = Emotion.ANGER,
-            speed = 1.10f,
-            pitch = 1.03f,
-            volume = 1.15f,
-            pauseAfterMs = 250,
+            speed = 1.08f,
+            pitch = 1.00f,
+            volume = 1.12f,
+            pauseAfterMs = 0,
         )
         Emotion.SADNESS -> ProsodyProfile(
             emotion = Emotion.SADNESS,
-            speed = 0.88f,
-            pitch = 0.93f,
+            speed = 0.90f,
+            pitch = 1.00f,
             volume = 0.92f,
-            pauseAfterMs = 600,
+            pauseAfterMs = 0,
         )
         Emotion.WHISPER -> ProsodyProfile(
             emotion = Emotion.WHISPER,
             speed = 0.94f,
-            pitch = 0.97f,
-            volume = 0.60f,
-            pauseAfterMs = 450,
+            pitch = 1.00f,
+            volume = 0.70f,
+            pauseAfterMs = 0,
         )
         Emotion.JOY -> ProsodyProfile(
             emotion = Emotion.JOY,
-            speed = 1.07f,
-            pitch = 1.06f,
+            speed = 1.06f,
+            pitch = 1.00f,
             volume = 1.05f,
-            pauseAfterMs = 300,
+            pauseAfterMs = 0,
         )
         Emotion.QUESTION -> ProsodyProfile(
             emotion = Emotion.QUESTION,
             speed = 1.03f,
-            pitch = 1.05f,
+            pitch = 1.00f,
             volume = 1.00f,
-            pauseAfterMs = 350,
+            pauseAfterMs = 0,
         )
         Emotion.NEUTRAL -> ProsodyProfile(
             emotion = Emotion.NEUTRAL,
@@ -138,6 +139,11 @@ object EmotionTextAnalyzer {
             pauseAfterMs = DEFAULT_SENTENCE_PAUSE_MS,
         )
     }
+
+    private data class ParagraphSegment(
+        val sentence: AnalyzedSentence,
+        val explicitBreakMs: Int?,
+    )
 
     fun analyze(
         rawText: String,
@@ -177,16 +183,19 @@ object EmotionTextAnalyzer {
 
             val endsWithPunctuation = visibleParagraph.last() in SENTENCE_ENDINGS
             val isHeading = !endsWithPunctuation
+            val startsWithDialogueDash = visibleParagraph.first() in DIALOGUE_DASHES
 
-            val rawSentences = if (isHeading) {
+            // Pojedynczą linię dialogową zaczynającą się od myślnika traktujemy jako jeden spójny segment.
+            val rawSentences = if (isHeading || startsWithDialogueDash) {
                 listOf(paragraph)
             } else {
                 splitParagraphIntoSentences(paragraph)
             }
 
-            // Śledzimy kontekst dialogowy wewnątrz akapitu (np. „Zdanie 1! Zdanie 2.” lub „— Stój! Nie ruszaj się! — krzyknął.”)
+            // Śledzimy kontekst dialogowy wewnątrz akapitu (np. „Zdanie 1! Zdanie 2.”)
             var activeQuoteOpen = false
             var activeDashDialogue = false
+            val paragraphItems = ArrayList<ParagraphSegment>(rawSentences.size)
 
             for (sIndex in rawSentences.indices) {
                 val rawSentence = rawSentences[sIndex]
@@ -206,7 +215,7 @@ object EmotionTextAnalyzer {
                 val isDialogue = startsWithDialogue || activeQuoteOpen || activeDashDialogue
 
                 // Aktualizacja stanu dialogowego dla kolejnego zdania w tym samym akapicie
-                if (firstVisible == '—' || firstVisible == '–' || firstVisible == '-') {
+                if (firstVisible in DIALOGUE_DASHES) {
                     activeDashDialogue = !containsClosingInquit(spoken)
                 } else if (activeDashDialogue && containsClosingInquit(spoken)) {
                     activeDashDialogue = false
@@ -229,42 +238,106 @@ object EmotionTextAnalyzer {
                 }
 
                 val base = baseProfileFor(emotion)
-                val scaledSpeed = (1.0f + (base.speed - 1.0f) * intensity).coerceIn(0.60f, 1.75f)
-                val scaledPitch = (1.0f + (base.pitch - 1.0f) * intensity).coerceIn(0.65f, 1.50f)
-                val scaledVolume = (1.0f + (base.volume - 1.0f) * intensity).coerceIn(0.25f, 1.50f)
+                val scaledSpeed = (1.0f + (base.speed - 1.0f) * intensity).coerceIn(0.90f, 1.08f)
+                val scaledPitch = 1.00f
+                val scaledVolume = (1.0f + (base.volume - 1.0f) * intensity).coerceIn(0.70f, 1.12f)
 
-                val finalSpeed = (scaledSpeed * extracted.ssmlRateMultiplier).coerceIn(0.50f, 2.00f)
-                val finalPitch = (scaledPitch * extracted.ssmlPitchMultiplier).coerceIn(0.50f, 1.75f)
-                val finalVolume = (scaledVolume * extracted.ssmlVolumeMultiplier).coerceIn(0.10f, 2.00f)
+                val finalSpeed = (scaledSpeed * extracted.ssmlRateMultiplier).coerceIn(0.60f, 1.60f)
+                val finalPitch = (scaledPitch * extracted.ssmlPitchMultiplier).coerceIn(0.75f, 1.35f)
+                val finalVolume = (scaledVolume * extracted.ssmlVolumeMultiplier).coerceIn(0.10f, 1.50f)
 
+                // Pauza PCM wyłącznie po tytule, na końcu całego akapitu lub po pełnej linii dialogowej (nigdy śródzdaniowo).
                 val basePauseMs = when {
                     isVeryLastSentence && !endsWithNewline -> 0
                     isHeading && isLastSentenceInParagraph -> headingPauseMs.coerceAtLeast(0)
-                    isLastSentenceInParagraph -> {
-                        val pPause = paragraphPauseMs.coerceAtLeast(0)
-                        if (emotion == Emotion.NEUTRAL) pPause else max(base.pauseAfterMs, pPause)
-                    }
-                    else -> base.pauseAfterMs
+                    isLastSentenceInParagraph -> paragraphPauseMs.coerceAtLeast(0)
+                    else -> 0
                 }
 
                 val finalPauseMs = extracted.ssmlBreakMs ?: basePauseMs
 
-                output += AnalyzedSentence(
-                    text = spoken,
-                    isDialogue = isDialogue,
-                    isHeading = isHeading && isLastSentenceInParagraph,
-                    prosody = ProsodyProfile(
-                        emotion = emotion,
-                        speed = finalSpeed,
-                        pitch = finalPitch,
-                        volume = finalVolume,
-                        pauseAfterMs = finalPauseMs,
+                paragraphItems += ParagraphSegment(
+                    sentence = AnalyzedSentence(
+                        text = spoken,
+                        isDialogue = isDialogue,
+                        isHeading = isHeading && isLastSentenceInParagraph,
+                        prosody = ProsodyProfile(
+                            emotion = emotion,
+                            speed = finalSpeed,
+                            pitch = finalPitch,
+                            volume = finalVolume,
+                            pauseAfterMs = finalPauseMs,
+                        ),
                     ),
+                    explicitBreakMs = extracted.ssmlBreakMs,
                 )
+            }
+
+            if (paragraphItems.size > 1) {
+                mergeShortSameVoiceSegments(paragraphItems)
+            }
+            for (item in paragraphItems) {
+                output += item.sentence
             }
         }
 
         return output
+    }
+
+    private fun mergeShortSameVoiceSegments(items: MutableList<ParagraphSegment>) {
+        while (items.size > 1) {
+            var mergedAny = false
+            for (i in items.indices) {
+                if (items[i].sentence.text.length >= MIN_SEGMENT_LENGTH) continue
+
+                val canMergeForward = i < items.lastIndex &&
+                    items[i].explicitBreakMs == null &&
+                    items[i].sentence.isDialogue == items[i + 1].sentence.isDialogue
+
+                val canMergeBackward = i > 0 &&
+                    items[i - 1].explicitBreakMs == null &&
+                    items[i - 1].sentence.isDialogue == items[i].sentence.isDialogue
+
+                if (canMergeForward) {
+                    val combined = mergePair(items[i], items[i + 1])
+                    items[i] = combined
+                    items.removeAt(i + 1)
+                    mergedAny = true
+                    break
+                } else if (canMergeBackward) {
+                    val combined = mergePair(items[i - 1], items[i])
+                    items[i - 1] = combined
+                    items.removeAt(i)
+                    mergedAny = true
+                    break
+                }
+            }
+            if (!mergedAny) break
+        }
+    }
+
+    private fun mergePair(first: ParagraphSegment, second: ParagraphSegment): ParagraphSegment {
+        val a = first.sentence
+        val b = second.sentence
+        val dominant = if (emotionPriority(a.prosody.emotion) >= emotionPriority(b.prosody.emotion)) a else b
+        return ParagraphSegment(
+            sentence = AnalyzedSentence(
+                text = "${a.text} ${b.text}",
+                isDialogue = b.isDialogue,
+                isHeading = b.isHeading,
+                prosody = dominant.prosody.copy(pauseAfterMs = b.prosody.pauseAfterMs),
+            ),
+            explicitBreakMs = second.explicitBreakMs,
+        )
+    }
+
+    private fun emotionPriority(emotion: Emotion): Int = when (emotion) {
+        Emotion.ANGER -> 5
+        Emotion.SADNESS -> 4
+        Emotion.WHISPER -> 3
+        Emotion.JOY -> 2
+        Emotion.QUESTION -> 1
+        Emotion.NEUTRAL -> 0
     }
 
     private fun preprocessSsmlToInternalMarkers(input: String): String {

@@ -37,6 +37,7 @@ data class AppPreferences(
     val paragraphPauseMs: Int = TextSegmenter.DEFAULT_PARAGRAPH_PAUSE_MS,
     val autoProsodyEnabled: Boolean = true,
     val expressionIntensityPercent: Int = EmotionTextAnalyzer.DEFAULT_EXPRESSION_INTENSITY_PERCENT,
+    val polishNormalizationEnabled: Boolean = true,
     val cachedVoicesJsonl: String = "",
 )
 
@@ -59,6 +60,7 @@ class SettingsStore(private val context: Context) {
         val PARAGRAPH_PAUSE_MS = intPreferencesKey("paragraph_pause_ms")
         val AUTO_PROSODY_ENABLED = booleanPreferencesKey("auto_prosody_enabled")
         val EXPRESSION_INTENSITY_PERCENT = intPreferencesKey("expression_intensity_percent")
+        val POLISH_NORMALIZATION_ENABLED = booleanPreferencesKey("polish_normalization_enabled")
         val CACHED_VOICES_JSONL = stringPreferencesKey("cached_voices_jsonl")
     }
 
@@ -75,6 +77,7 @@ class SettingsStore(private val context: Context) {
             autoProsodyEnabled = prefs[Keys.AUTO_PROSODY_ENABLED] ?: true,
             expressionIntensityPercent = (prefs[Keys.EXPRESSION_INTENSITY_PERCENT]
                 ?: EmotionTextAnalyzer.DEFAULT_EXPRESSION_INTENSITY_PERCENT).coerceIn(0, 150),
+            polishNormalizationEnabled = prefs[Keys.POLISH_NORMALIZATION_ENABLED] ?: true,
             cachedVoicesJsonl = prefs[Keys.CACHED_VOICES_JSONL].orEmpty(),
         )
     }
@@ -153,6 +156,12 @@ class SettingsStore(private val context: Context) {
     suspend fun setExpressionIntensityPercent(percent: Int) {
         context.phononDataStore.edit { prefs ->
             prefs[Keys.EXPRESSION_INTENSITY_PERCENT] = percent.coerceIn(0, 150)
+        }
+    }
+
+    suspend fun setPolishNormalizationEnabled(enabled: Boolean) {
+        context.phononDataStore.edit { prefs ->
+            prefs[Keys.POLISH_NORMALIZATION_ENABLED] = enabled
         }
     }
 

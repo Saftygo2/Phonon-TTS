@@ -190,6 +190,7 @@ class PhononTtsService : TextToSpeechService() {
                     speedFactor = effectiveSpeed,
                     pitchFactor = effectivePitch,
                     volumeFactor = sentence.prosody.volume,
+                    polishNormalizationEnabled = prefs.polishNormalizationEnabled,
                     cancelToken = cancelToken,
                     onPcm16 = { bytes, byteCount ->
                         !isStopped && sendBufferToCallback(callback, bytes, byteCount, maxBuffer, cancelToken)

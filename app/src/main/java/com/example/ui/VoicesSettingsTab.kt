@@ -36,6 +36,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -76,6 +77,7 @@ fun VoicesSettingsTab(
     onParagraphPauseChange: (Int) -> Unit,
     onAutoProsodyEnabledChange: (Boolean) -> Unit,
     onExpressionIntensityChange: (Int) -> Unit,
+    onPolishNormalizationEnabledChange: (Boolean) -> Unit,
     onSelectDialogueVoice: (String?) -> Unit,
     onSelectVoice: (String) -> Unit,
     onPreviewVoice: (String) -> Unit,
@@ -231,6 +233,35 @@ fun VoicesSettingsTab(
                             checked = state.autoProsodyEnabled,
                             onCheckedChange = onAutoProsodyEnabledChange,
                             modifier = Modifier.testTag("auto_prosody_switch"),
+                        )
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                "Zaawansowana polska normalizacja tekstu (skróty, daty, liczby rzymskie, jednostki)",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Text(
+                                if (state.polishNormalizationEnabled) {
+                                    "Aktywna: rozwija skróty, daty, godziny, waluty i skrótowce przed syntezą"
+                                } else {
+                                    "Wyłączona (surowy tekst trafia bezpośrednio do modelu)"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = state.polishNormalizationEnabled,
+                            onCheckedChange = onPolishNormalizationEnabledChange,
+                            modifier = Modifier.testTag("polish_normalization_switch"),
                         )
                     }
 

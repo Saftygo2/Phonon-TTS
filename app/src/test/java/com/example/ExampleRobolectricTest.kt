@@ -36,6 +36,7 @@ class ExampleRobolectricTest {
         assertEquals(300, prefs.paragraphPauseMs)
         assertEquals(true, prefs.autoProsodyEnabled)
         assertEquals(100, prefs.expressionIntensityPercent)
+        assertEquals(true, prefs.polishNormalizationEnabled)
         assertTrue(prefs.dialogueVoiceByModel.isEmpty())
     }
 

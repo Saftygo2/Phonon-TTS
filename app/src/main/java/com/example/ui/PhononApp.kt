@@ -281,6 +281,7 @@ fun PhononApp(
                                 onParagraphPauseChange = viewModel::updateParagraphPauseMs,
                                 onAutoProsodyEnabledChange = viewModel::updateAutoProsodyEnabled,
                                 onExpressionIntensityChange = viewModel::updateExpressionIntensityPercent,
+                                onPolishNormalizationEnabledChange = viewModel::updatePolishNormalizationEnabled,
                                 onSelectDialogueVoice = viewModel::selectDialogueVoice,
                                 onSelectVoice = viewModel::selectVoice,
                                 onPreviewVoice = viewModel::previewVoice,

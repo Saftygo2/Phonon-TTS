@@ -1,9 +1,11 @@
 package com.example
 
+import com.example.phonon.AcronymNormalizer
 import com.example.phonon.AudioDsp
 import com.example.phonon.Emotion
 import com.example.phonon.EmotionTextAnalyzer
 import com.example.phonon.LanguageCatalog
+import com.example.phonon.PolishTextNormalizer
 import com.example.phonon.SonicAudioProcessor
 import com.example.phonon.TextSegmenter
 import org.junit.Assert.assertEquals
@@ -50,22 +52,57 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun sonicProcessorHandlesPitchVolumeClippingAndTimeScaleIndependently() {
+    fun sonicProcessorHandlesVolumeClippingTimeScaleFadeAndNeutralBypass() {
         val sampleRate = 24000
         // 1 sekunda sygnału sinusoidalnego
         val input = ShortArray(sampleRate) { i -> (sin(i * 0.06) * 28000.0).toInt().toShort() }
 
-        // Zmiana pitch bez zmiany tempa powinna zachować przybliżoną długość (tempo ~1.0)
-        val pitchUp = SonicAudioProcessor.process(
+        // Profil NEUTRAL (speed = 1.0, volume = 1.0) całkowicie omija WSOLA i zwraca niezmienione próbki
+        val neutral = SonicAudioProcessor.process(
             samples = input,
             sampleRate = sampleRate,
             speed = 1.0f,
             pitch = 1.15f,
             volume = 1.0f,
         )
+        assertEquals(input.size, neutral.size)
+        assertEquals(input[0], neutral[0])
+        assertEquals(input[1234], neutral[1234])
+        assertEquals(input[input.lastIndex], neutral[neutral.lastIndex])
+
+        // Wzmocnienie + przyspieszenie z 5 ms fade-in / fade-out (120 próbek przy 24 kHz) oraz pełnym flush końcówki
+        val stretched = SonicAudioProcessor.process(
+            samples = input,
+            sampleRate = sampleRate,
+            speed = 1.08f,
+            pitch = 1.0f,
+            volume = 1.12f,
+        )
+        val expectedApprox = (sampleRate / 1.08f).toInt()
         assertTrue(
-            "Expected pitch-shifted output length near $sampleRate, got ${pitchUp.size}",
-            pitchUp.size in 21000..27000,
+            "Expected WSOLA output near $expectedApprox without truncating tail, got ${stretched.size}",
+            stretched.size in (expectedApprox - 1000)..(expectedApprox + 1200),
+        )
+        assertEquals(0.toShort(), stretched[0])
+        assertEquals(0.toShort(), stretched[stretched.lastIndex])
+
+        // Weryfikacja trybu strumieniowego processFloatToPcm16 + flushToPcm16 (brak ucinania końcówki)
+        val streamProc = SonicAudioProcessor(sampleRate = sampleRate, speed = 0.90f, pitch = 1.0f, volume = 0.92f)
+        val floatChunk = FloatArray(4800) { i -> sin(i * 0.06).toFloat() * 0.8f }
+        var streamBytes = 0
+        streamProc.processFloatToPcm16(floatChunk) { _, byteCount ->
+            streamBytes += byteCount
+            true
+        }
+        streamProc.flushToPcm16 { _, byteCount ->
+            streamBytes += byteCount
+            true
+        }
+        val streamSamples = streamBytes / 2
+        val expectedSlowSamples = (4800 / 0.90f).toInt()
+        assertTrue(
+            "Expected streamed WSOLA output near $expectedSlowSamples, got $streamSamples",
+            streamSamples in (expectedSlowSamples - 800)..(expectedSlowSamples + 1000),
         )
 
         // Wzmocnienie głośności zabezpieczone przed przesterowaniem (Short.MIN_VALUE..Short.MAX_VALUE)
@@ -80,16 +117,16 @@ class ExampleUnitTest {
         assertEquals(Short.MIN_VALUE, boosted[1])
         assertEquals(1500.toShort(), boosted[2])
 
-        // Wyciszenie dla szeptu (0.6x)
+        // Wyciszenie dla szeptu (0.7x)
         val whispered = SonicAudioProcessor.process(
             samples = shortArrayOf(10000, -10000),
             sampleRate = sampleRate,
             speed = 1.0f,
             pitch = 1.0f,
-            volume = 0.60f,
+            volume = 0.70f,
         )
-        assertTrue(abs(whispered[0].toInt() - 6000) <= 1)
-        assertTrue(abs(whispered[1].toInt() + 6000) <= 1)
+        assertTrue(abs(whispered[0].toInt() - 7000) <= 1)
+        assertTrue(abs(whispered[1].toInt() + 7000) <= 1)
     }
 
     @Test
@@ -107,56 +144,84 @@ class ExampleUnitTest {
             expressionIntensityPercent = 100,
         )
 
-        // Tytuł + narracja smutna + 2 zdania dialogu złości + 1 zdanie dialogu szeptu
-        assertEquals(5, analyzed.size)
+        // Tytuł + narracja smutna + 1 spójna linia dialogu złości + 1 spójna linia dialogu szeptu
+        assertEquals(4, analyzed.size)
 
         // 1. Tytuł bez kropki -> dopisana kropka, pauza 550 ms
         assertEquals("Rozdział pierwszy.", analyzed[0].text)
         assertTrue(analyzed[0].isHeading)
         assertFalse(analyzed[0].isDialogue)
         assertEquals(Emotion.NEUTRAL, analyzed[0].prosody.emotion)
+        assertEquals(1.00f, analyzed[0].prosody.pitch, 0.001f)
         assertEquals(550, analyzed[0].prosody.pauseAfterMs)
 
-        // 2. Narracja z wielokropkiem -> SADNESS
+        // 2. Narracja z wielokropkiem -> SADNESS (pauza międzyakapitowa 300 ms, pitch 1.0)
         assertEquals("Słońce powoli chowało się za horyzontem...", analyzed[1].text)
         assertFalse(analyzed[1].isDialogue)
         assertEquals(Emotion.SADNESS, analyzed[1].prosody.emotion)
-        assertEquals(0.88f, analyzed[1].prosody.speed, 0.001f)
-        assertEquals(0.93f, analyzed[1].prosody.pitch, 0.001f)
+        assertEquals(0.90f, analyzed[1].prosody.speed, 0.001f)
+        assertEquals(1.00f, analyzed[1].prosody.pitch, 0.001f)
         assertEquals(0.92f, analyzed[1].prosody.volume, 0.001f)
-        assertEquals(600, analyzed[1].prosody.pauseAfterMs)
+        assertEquals(300, analyzed[1].prosody.pauseAfterMs)
 
-        // 3 & 4. Dialog złości (oba segmenty wewnątrz linii dialogowej są oznaczone jako dialog)
-        assertEquals("— Stój!", analyzed[2].text)
+        // 3. Cała linia dialogowa z myślnikiem i inquitem jako jeden spójny segment (pauza 300 ms)
+        assertEquals("— Stój! Nie ruszaj się! — krzyknął strażnik.", analyzed[2].text)
         assertTrue(analyzed[2].isDialogue)
         assertEquals(Emotion.ANGER, analyzed[2].prosody.emotion)
-        assertEquals(1.10f, analyzed[2].prosody.speed, 0.001f)
-        assertEquals(1.15f, analyzed[2].prosody.volume, 0.001f)
+        assertEquals(1.08f, analyzed[2].prosody.speed, 0.001f)
+        assertEquals(1.00f, analyzed[2].prosody.pitch, 0.001f)
+        assertEquals(1.12f, analyzed[2].prosody.volume, 0.001f)
+        assertEquals(300, analyzed[2].prosody.pauseAfterMs)
 
-        assertEquals("Nie ruszaj się! — krzyknął strażnik.", analyzed[3].text)
+        // 4. Dialog szeptu -> WHISPER (volume 0.70, pitch 1.0), ostatni segment bez \n ma pauzę 0
+        assertEquals("— Spokojnie, to tylko ja... — szepnęła cicho.", analyzed[3].text)
         assertTrue(analyzed[3].isDialogue)
-        assertEquals(Emotion.ANGER, analyzed[3].prosody.emotion)
+        assertEquals(Emotion.WHISPER, analyzed[3].prosody.emotion)
+        assertEquals(0.94f, analyzed[3].prosody.speed, 0.001f)
+        assertEquals(1.00f, analyzed[3].prosody.pitch, 0.001f)
+        assertEquals(0.70f, analyzed[3].prosody.volume, 0.001f)
+        assertEquals(0, analyzed[3].prosody.pauseAfterMs)
+    }
 
-        // 5. Dialog szeptu z inquitem po wielokropku -> WHISPER, ostatni segment bez \n ma pauzę 0
-        assertEquals("— Spokojnie, to tylko ja... — szepnęła cicho.", analyzed[4].text)
-        assertTrue(analyzed[4].isDialogue)
-        assertEquals(Emotion.WHISPER, analyzed[4].prosody.emotion)
-        assertEquals(0.94f, analyzed[4].prosody.speed, 0.001f)
-        assertEquals(0.97f, analyzed[4].prosody.pitch, 0.001f)
-        assertEquals(0.60f, analyzed[4].prosody.volume, 0.001f)
-        assertEquals(0, analyzed[4].prosody.pauseAfterMs)
+    @Test
+    fun emotionTextAnalyzerMergesShortSegmentsAndZeroesIntraParagraphPauses() {
+        val mergedParagraph = "O nie! Wszyscy popatrzyli w kierunku ciężkiej bramy w zupełnej ciszy.\n" +
+            "Pierwsze długie zdanie opisujące spokojny poranek nad szerokim jeziorem. Drugie równie długie zdanie zamykające ten sam akapit spokojną myślą.\n" +
+            "Ostatni akapit."
+
+        val analyzed = EmotionTextAnalyzer.analyze(
+            rawText = mergedParagraph,
+            headingPauseMs = 550,
+            paragraphPauseMs = 300,
+        )
+
+        // Akapit 1: "O nie!" (< 40 znaków) połączone z kolejnym zdaniem z zachowaniem wyższego priorytetu ANGER
+        assertEquals(4, analyzed.size)
+        assertEquals("O nie! Wszyscy popatrzyli w kierunku ciężkiej bramy w zupełnej ciszy.", analyzed[0].text)
+        assertEquals(Emotion.ANGER, analyzed[0].prosody.emotion)
+        assertEquals(300, analyzed[0].prosody.pauseAfterMs)
+
+        // Akapit 2: dwa długie zdania bez zbędnej pauzy PCM między nimi (pauseAfterMs == 0)
+        assertEquals("Pierwsze długie zdanie opisujące spokojny poranek nad szerokim jeziorem.", analyzed[1].text)
+        assertEquals(0, analyzed[1].prosody.pauseAfterMs)
+        assertEquals("Drugie równie długie zdanie zamykające ten sam akapit spokojną myślą.", analyzed[2].text)
+        assertEquals(300, analyzed[2].prosody.pauseAfterMs)
+
+        assertEquals("Ostatni akapit.", analyzed[3].text)
+        assertEquals(0, analyzed[3].prosody.pauseAfterMs)
     }
 
     @Test
     fun emotionTextAnalyzerPreservesPolishAbbreviationsAndHandlesTagsAndSsml() {
-        val abbrText = "Spotkanie np. przy ul. Długiej u dr. Nowaka, tzn. w piątek w 2026 r. o godz. 18, omawiamy budżet itd. w sali głównej. Wspaniale, wygrałem!"
+        val abbrText = "Spotkanie np. przy ul. Długiej u dr. Nowaka, tzn. w piątek w 2026 r. o godz. 18, omawiamy budżet itd. w sali głównej. Wspaniale, w końcu wygrałem ten bardzo trudny konkurs!"
         val abbrSentences = EmotionTextAnalyzer.analyze(abbrText)
         assertEquals(2, abbrSentences.size)
         assertEquals(
             "Spotkanie np. przy ul. Długiej u dr. Nowaka, tzn. w piątek w 2026 r. o godz. 18, omawiamy budżet itd. w sali głównej.",
             abbrSentences[0].text,
         )
-        assertEquals("Wspaniale, wygrałem!", abbrSentences[1].text)
+        assertEquals(0, abbrSentences[0].prosody.pauseAfterMs)
+        assertEquals("Wspaniale, w końcu wygrałem ten bardzo trudny konkurs!", abbrSentences[1].text)
         assertEquals(Emotion.JOY, abbrSentences[1].prosody.emotion)
 
         val taggedAndSsml = """
@@ -183,9 +248,9 @@ class ExampleUnitTest {
     fun emotionTextAnalyzerScalesWithExpressionIntensityAndToggle() {
         val text = "Nienawidzę tego! STOP!\n"
         val half = EmotionTextAnalyzer.analyze(text, expressionIntensityPercent = 50).first().prosody
-        assertEquals(1.05f, half.speed, 0.001f)
-        assertEquals(1.015f, half.pitch, 0.001f)
-        assertEquals(1.075f, half.volume, 0.001f)
+        assertEquals(1.04f, half.speed, 0.001f)
+        assertEquals(1.00f, half.pitch, 0.001f)
+        assertEquals(1.06f, half.volume, 0.001f)
 
         val off = EmotionTextAnalyzer.analyze(text, autoProsodyEnabled = false).first().prosody
         assertEquals(Emotion.NEUTRAL, off.emotion)
@@ -260,5 +325,91 @@ class ExampleUnitTest {
 
         assertEquals(0, TextSegmenter.buildSilencePcm16(sampleRate = 24000, pauseMs = 0).size)
         assertEquals(0, TextSegmenter.buildSilencePcm16(sampleRate = 0, pauseMs = 300).size)
+    }
+
+    @Test
+    fun polishNormalizerExpandsEditorialAbbreviationsAndTitles() {
+        assertEquals(
+            "między innymi na przykład i tak dalej i tym podobne to znaczy to jest",
+            PolishTextNormalizer.normalize("m.in. np. itd. itp. tzn. tj."),
+        )
+        assertEquals(
+            "część pierwsza rozdział trzeci strona dziesięć rysunek dwa tabela pięć punkt cztery artykuł osiem ustęp jeden paragraf dwanaście paragraf piętnaście",
+            PolishTextNormalizer.normalize("cz. I rozdz. III str. 10 rys. 2 tab. 5 pkt 4 art. 8 ust. 1 par. 12 § 15"),
+        )
+        assertEquals(
+            "około pięć kilometrów ulica Długa aleja Róż plac Wolności osiedle Słoneczne",
+            PolishTextNormalizer.normalize("ok. 5 km ul. Długa al. Róż pl. Wolności os. Słoneczne"),
+        )
+        assertEquals(
+            "profesor doktor inżynier magister święty generał pułkownik kapitan",
+            PolishTextNormalizer.normalize("prof. dr inż. mgr św. gen. płk kpt."),
+        )
+        assertEquals(
+            "pięć tysięcy dwa milionów trzy miliardów",
+            PolishTextNormalizer.normalize("5 tys. 2 mln 3 mld"),
+        )
+    }
+
+    @Test
+    fun polishNormalizerConvertsRomanNumeralsInContext() {
+        assertEquals("Rozdział pierwszy", PolishTextNormalizer.normalize("Rozdział I"))
+        assertEquals("Tom czwarty", PolishTextNormalizer.normalize("Tom IV"))
+        assertEquals("Jan trzeci", PolishTextNormalizer.normalize("Jan III"))
+        assertEquals("Kazimierz trzeci", PolishTextNormalizer.normalize("Kazimierz III"))
+        assertEquals("w dziewiętnastym wieku", PolishTextNormalizer.normalize("w XIX w."))
+        assertEquals("dwudziestego wieku", PolishTextNormalizer.normalize("XX wieku"))
+        assertEquals("druga wojna", PolishTextNormalizer.normalize("II wojna"))
+        assertEquals("trzecia Rzeczpospolita", PolishTextNormalizer.normalize("III Rzeczpospolita"))
+    }
+
+    @Test
+    fun polishNormalizerConvertsDatesYearsAndTimes() {
+        assertEquals(
+            "trzynastego grudnia dwa tysiące dwudziestego szóstego roku",
+            PolishTextNormalizer.normalize("13.12.2026"),
+        )
+        assertEquals(
+            "pierwszego maja dwa tysiące czwartego roku",
+            PolishTextNormalizer.normalize("01.05.2004"),
+        )
+        assertEquals(
+            "w dwa tysiące dwudziestym piątym roku",
+            PolishTextNormalizer.normalize("w 2025 r."),
+        )
+        assertEquals(
+            "tysiąc dziewięćset osiemdziesiątego dziewiątego roku",
+            PolishTextNormalizer.normalize("1989 r."),
+        )
+        assertEquals(
+            "o czternastej trzydzieści",
+            PolishTextNormalizer.normalize("o 14:30"),
+        )
+        assertEquals(
+            "godzina ósma zero pięć",
+            PolishTextNormalizer.normalize("godz. 8:05"),
+        )
+    }
+
+    @Test
+    fun polishNormalizerConvertsCurrenciesUnitsAndInflectedAcronyms() {
+        assertEquals("jeden złoty", PolishTextNormalizer.normalize("1 zł"))
+        assertEquals("trzy złote", PolishTextNormalizer.normalize("3 zł"))
+        assertEquals("piętnaście złotych", PolishTextNormalizer.normalize("15 zł"))
+        assertEquals("jeden grosz", PolishTextNormalizer.normalize("1 gr"))
+        assertEquals("cztery grosze", PolishTextNormalizer.normalize("4 gr"))
+        assertEquals("dwadzieścia groszy", PolishTextNormalizer.normalize("20 gr"))
+
+        assertEquals("pięćdziesiąt procent", PolishTextNormalizer.normalize("50%"))
+        assertEquals("dwadzieścia pięć stopni Celsjusza", PolishTextNormalizer.normalize("25°C"))
+        assertEquals("dziewięćdziesiąt kilometrów na godzinę", PolishTextNormalizer.normalize("90 km/h"))
+        assertEquals("dziesięć metrów pięć centymetrów osiem milimetrów", PolishTextNormalizer.normalize("10 m 5 cm 8 mm"))
+        assertEquals("sześć kilogramów pięćset miligramów", PolishTextNormalizer.normalize("6 kg 500 mg"))
+        assertEquals("szesnaście gigabajtów dwieście pięćdziesiąt sześć megabajtów pięćset pięćdziesiąt milisekund", PolishTextNormalizer.normalize("16 GB 256 MB 550 ms"))
+
+        assertEquals("o-en-zetu", AcronymNormalizer.normalize("ONZ-etu"))
+        assertEquals("aj-ti-owców", AcronymNormalizer.normalize("IT-owców"))
+        assertEquals("pe-ceta", AcronymNormalizer.normalize("PC-ta"))
+        assertEquals("o-en-zet", PolishTextNormalizer.normalize("ONZ"))
     }
 }

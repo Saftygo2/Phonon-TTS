@@ -57,6 +57,7 @@ data class PhononUiState(
     val paragraphPauseMs: Int = TextSegmenter.DEFAULT_PARAGRAPH_PAUSE_MS,
     val autoProsodyEnabled: Boolean = true,
     val expressionIntensityPercent: Int = EmotionTextAnalyzer.DEFAULT_EXPRESSION_INTENSITY_PERCENT,
+    val polishNormalizationEnabled: Boolean = true,
     val dialogueVoiceId: String? = null,
     val isSynthesizing: Boolean = false,
     val previewingVoiceName: String? = null,
@@ -161,6 +162,7 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
                         paragraphPauseMs = prefs.paragraphPauseMs,
                         autoProsodyEnabled = prefs.autoProsodyEnabled,
                         expressionIntensityPercent = prefs.expressionIntensityPercent,
+                        polishNormalizationEnabled = prefs.polishNormalizationEnabled,
                         catalogVoices = cachedVoices,
                     )
                 }
@@ -285,6 +287,11 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
         val snapped = ((percent + 2) / 5 * 5).coerceIn(0, 150)
         _uiState.update { it.copy(expressionIntensityPercent = snapped) }
         viewModelScope.launch { settingsStore.setExpressionIntensityPercent(snapped) }
+    }
+
+    fun updatePolishNormalizationEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(polishNormalizationEnabled = enabled) }
+        viewModelScope.launch { settingsStore.setPolishNormalizationEnabled(enabled) }
     }
 
     fun selectDialogueVoice(voiceId: String?) {
@@ -412,6 +419,7 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
                     paragraphPauseMs = stateSnapshot.paragraphPauseMs,
                     autoProsodyEnabled = if (previewVoiceTag == null) stateSnapshot.autoProsodyEnabled else false,
                     expressionIntensityPercent = stateSnapshot.expressionIntensityPercent,
+                    polishNormalizationEnabled = stateSnapshot.polishNormalizationEnabled,
                     cancelToken = token,
                 )
                 _uiState.update { it.copy(lastMetrics = metrics) }

@@ -209,6 +209,9 @@ object PhononEngineManager {
             try {
                 if (loadedModelId == modelId && loadedTts != null && voiceFile.isFile) {
                     loadedTts!!.addVoice(voiceName, voiceFile.absolutePath)
+                    if (loadedVoiceName == voiceName) {
+                        loadedVoiceName = null
+                    }
                     val meta = loadedMetadata ?: readMetadata(loadedModelDir!!)
                     _loadState.value = EngineLoadState.Ready(
                         modelId = modelId,
@@ -285,6 +288,7 @@ object PhononEngineManager {
         speedFactor: Float,
         pitchFactor: Float,
         volumeFactor: Float,
+        polishNormalizationEnabled: Boolean = true,
         cancelToken: AtomicBoolean,
         onPcm16: (bytes: ByteArray, byteCount: Int) -> Boolean,
     ): SynthesisMetrics {
@@ -292,7 +296,12 @@ object PhononEngineManager {
         val future = ffiExecutor.submit<SynthesisMetrics> {
             val ready = loadOnFfiThread(modelId, modelDir)
             val tts = loadedTts ?: throw IllegalStateException("Brak załadowanego modelu")
-            if (segmentText.isBlank() || cancelToken.get()) {
+            val finalSegmentText = if (polishNormalizationEnabled && languageIso1 == "pl") {
+                PolishTextNormalizer.normalize(segmentText)
+            } else {
+                segmentText
+            }
+            if (finalSegmentText.isBlank() || cancelToken.get()) {
                 return@submit SynthesisMetrics(0.0, 0.0, 0.0, 0.0, ready.sampleRate)
             }
 
@@ -305,7 +314,7 @@ object PhononEngineManager {
                 volume = volumeFactor,
             )
             var deliveredSamples = 0L
-            val result = tts.speak(segmentText) { rawPcm ->
+            val result = tts.speak(finalSegmentText) { rawPcm ->
                 if (cancelToken.get()) return@speak false
                 sonic.processFloatToPcm16(rawPcm) { bytes, byteCount ->
                     deliveredSamples += byteCount / 2
@@ -361,6 +370,7 @@ object PhononEngineManager {
         paragraphPauseMs: Int = TextSegmenter.DEFAULT_PARAGRAPH_PAUSE_MS,
         autoProsodyEnabled: Boolean = true,
         expressionIntensityPercent: Int = EmotionTextAnalyzer.DEFAULT_EXPRESSION_INTENSITY_PERCENT,
+        polishNormalizationEnabled: Boolean = true,
         cancelToken: AtomicBoolean,
     ): SynthesisMetrics {
         activeCancelFlag = cancelToken
@@ -383,11 +393,14 @@ object PhononEngineManager {
                 val dialogueVoice = dialogueVoiceName
                     ?.takeIf { it.isNotBlank() && it in ready.voices }
 
-                val minBuf = AudioTrack.getMinBufferSize(
+                val minBufferSize = AudioTrack.getMinBufferSize(
                     sampleRate,
                     AudioFormat.CHANNEL_OUT_MONO,
                     AudioFormat.ENCODING_PCM_16BIT,
-                ).coerceAtLeast(sampleRate / 5 * 2)
+                ).coerceAtLeast(sampleRate / 2)
+                val streamBufferBytes = maxOf(minBufferSize * 2, sampleRate).let { size ->
+                    if (size % 2 == 0) size else size + 1
+                }
 
                 val audioTrack = AudioTrack.Builder()
                     .setAudioAttributes(
@@ -403,7 +416,7 @@ object PhononEngineManager {
                             .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                             .build(),
                     )
-                    .setBufferSizeInBytes(minBuf)
+                    .setBufferSizeInBytes(streamBufferBytes)
                     .setTransferMode(AudioTrack.MODE_STREAM)
                     .build()
 
@@ -435,7 +448,14 @@ object PhononEngineManager {
                         volume = sentence.prosody.volume,
                     )
 
-                    val result = tts.speak(sentence.text) { rawPcm ->
+                    val spokenText = if (polishNormalizationEnabled && languageIso1 == "pl") {
+                        PolishTextNormalizer.normalize(sentence.text)
+                    } else {
+                        sentence.text
+                    }
+                    if (spokenText.isBlank()) continue
+
+                    val result = tts.speak(spokenText) { rawPcm ->
                         if (cancelToken.get()) return@speak false
                         sonic.processFloatToPcm16(rawPcm) { bytes, byteCount ->
                             speechSamples += byteCount / 2
@@ -465,8 +485,26 @@ object PhononEngineManager {
                     }
                 }
 
+                val totalFramesWritten = speechSamples + silenceSamples
+                if (!cancelToken.get() && totalFramesWritten > 0L) {
+                    val startWaitMs = android.os.SystemClock.elapsedRealtime()
+                    val headNow = audioTrack.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+                    val remainingMs = ((totalFramesWritten - headNow).coerceAtLeast(0L) * 1000L) / sampleRate
+                    val maxWaitMs = remainingMs.coerceIn(0L, 5000L) + 150L
+                    while (!cancelToken.get()) {
+                        val playedFrames = audioTrack.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+                        if (playedFrames >= totalFramesWritten) break
+                        if (android.os.SystemClock.elapsedRealtime() - startWaitMs >= maxWaitMs) break
+                        try {
+                            Thread.sleep(20L)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                    }
+                }
+
                 val speechAudioMs = (speechSamples.toDouble() / sampleRate) * 1000.0
-                val totalAudioMs = ((speechSamples + silenceSamples).toDouble() / sampleRate) * 1000.0
+                val totalAudioMs = (totalFramesWritten.toDouble() / sampleRate) * 1000.0
                 val rtf = if (speechAudioMs > 0.0) totalSynthMs / speechAudioMs else 0.0
                 deferred.complete(
                     SynthesisMetrics(
@@ -484,8 +522,10 @@ object PhononEngineManager {
                     activeCancelFlag = null
                 }
                 try {
-                    track?.pause()
-                    track?.flush()
+                    if (cancelToken.get()) {
+                        track?.pause()
+                        track?.flush()
+                    }
                     track?.stop()
                 } catch (_: Exception) {
                 }
