@@ -35,12 +35,18 @@ Lokalny analizator tekstu (`EmotionTextAnalyzer` i `TextSegmenter`) w czasie rze
 - łączy krótkie fragmenty poniżej 40 znaków z sąsiednim zdaniem tego samego głosu i wstawia pauzy międzyakapitowe (`300 ms`) wyłącznie po tytułach, akapitach i pełnych liniach dialogowych,
 - obsługuje jawne tagi w nawiasach (`[szept]`, `[złość]`, `[smutek]`, `[radość]`, `[pytanie]`, `[spokojnie]`) oraz podstawowe znaczniki SSML (`<speak>`, `<prosody>`, `<break>`).
 
-### 5. Procesor audio Sonic DSP z filtrem ciepła (`SonicAudioProcessor`)
+### 5. Procesor audio Sonic DSP z trybem Zero-Allocation i filtrem ciepła (`SonicAudioProcessor`)
 - Implementacja algorytmu **WSOLA** w czystym Kotlinie do płynnego rozciągania czasowego i regulacji głośności z zabezpieczeniem przed przesterowaniem `[-32768, 32767]`.
+- **Tryb Zero-Allocation**: gdy `speed` i `volume` mieszczą się w `0.99f..1.01f` bez aktywnego filtra ciepła, procesor całkowicie omija WSOLA i alokacje tablic pośrednich; dla aktywnej obróbki reużywa buforów `ThreadLocal` w obrębie wątku roboczego.
 - Dyskretny filtr dolnoprzepustowy **IIR (ciepło brzmienia)** stosowany selektywnie dla profili `WHISPER` oraz `SADNESS`, nadający intymną, głęboką barwę bez obciążania procesora.
 - Bezstratny flush końcówki bufora oraz 5 ms liniowy fade-in i fade-out (120 próbek przy 24 kHz) eliminujący trzaski na łączeniach.
 
-### 6. Zaawansowana polska normalizacja tekstu (`PolishTextNormalizer`)
+### 6. Wydajność, bateria, buforowanie z wyprzedzeniem i eksport `.wav`
+- **Inteligentne oszczędzanie baterii**: automatyczne zwalnianie modelu natywnego z pamięci RAM po **3 minutach** bezczynności (`Idle Auto-Unload` z bezpiecznym ponownym załadowaniem przy kolejnej syntezie), dynamiczne zarządzanie blokadą `PARTIAL_WAKE_LOCK` wyłącznie podczas aktywnego czytania oraz łączenie kolejnych neutralnych zdań tego samego głosu w bloki do **300 znaków**.
+- **Lookahead Prefetch (Producer/Consumer, max 2 segmenty)**: kanał `Channel<AudioSegmentChunk>(capacity = 2)` z wyprzedzeniem generuje kolejne 1–2 zdania na jednowątkowym executorze natywnym podczas odtwarzania bieżącego fragmentu, zapewniając płynne przejścia bez mikro-przerw oraz natychmiastowe przerwanie po kliknięciu *Stop* lub *Pauza*.
+- **Eksport do pliku audio `.wav`**: w zakładce *TTS Preview* przycisk **„Zapisz jako WAV”** strumieniowo zapisuje znormalizowany tekst (wraz z emocjami, głosami dialogowymi, DSP i pauzami) przez plik tymczasowy do wybranej lokalizacji SAF ze standardowym 44-bajtowym nagłówkiem RIFF/WAV PCM 16-bit mono.
+
+### 7. Zaawansowana polska normalizacja tekstu (`PolishTextNormalizer`)
 Wielostopniowy normalizator działający lokalnie przed wywołaniem silnika natywnego:
 - **Własny słownik wymowy + kopia zapasowa `.json`**: użytkownik może definiować własne pary `tekst oryginalny → wymowa fonetyczna` bezpośrednio w ustawieniach oraz eksportować/importować całą konfigurację i słownik do pliku JSON poprzez systemowy Storage Access Framework (SAF).
 - **Daty historyczne i skróty er** (`w 44 r. p.n.e.`, `od 753 r. p. n. e.`, `do 313 r. n.e.`, `w V w. p.n.e.`),

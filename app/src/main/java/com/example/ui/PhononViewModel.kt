@@ -61,12 +61,15 @@ data class PhononUiState(
     val autoProsodyEnabled: Boolean = true,
     val expressionIntensityPercent: Int = EmotionTextAnalyzer.DEFAULT_EXPRESSION_INTENSITY_PERCENT,
     val polishNormalizationEnabled: Boolean = true,
+    val smartBatterySaverEnabled: Boolean = true,
+    val lookaheadPrefetchEnabled: Boolean = true,
     val customDictionary: List<CustomPronunciationRule> = emptyList(),
     val customDictOriginalInput: String = "",
     val customDictPhoneticInput: String = "",
     val dialogueVoiceId: String? = null,
     val isSynthesizing: Boolean = false,
     val isPaused: Boolean = false,
+    val isExportingWav: Boolean = false,
     val previewingVoiceName: String? = null,
     val requestedTab: Int? = null,
     val lastMetrics: SynthesisMetrics? = null,
@@ -201,10 +204,13 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
                         autoProsodyEnabled = prefs.autoProsodyEnabled,
                         expressionIntensityPercent = prefs.expressionIntensityPercent,
                         polishNormalizationEnabled = prefs.polishNormalizationEnabled,
+                        smartBatterySaverEnabled = prefs.smartBatterySaverEnabled,
+                        lookaheadPrefetchEnabled = prefs.lookaheadPrefetchEnabled,
                         customDictionary = prefs.customDictionary,
                         catalogVoices = cachedVoices,
                     )
                 }
+                PhononEngineManager.setIdleAutoUnloadEnabled(prefs.smartBatterySaverEnabled)
 
                 if (resolvedModel != null) {
                     runCatching { PhononEngineManager.ensureLoaded(resolvedModel.id, resolvedModel.dir) }
@@ -331,6 +337,17 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
     fun updatePolishNormalizationEnabled(enabled: Boolean) {
         _uiState.update { it.copy(polishNormalizationEnabled = enabled) }
         viewModelScope.launch { settingsStore.setPolishNormalizationEnabled(enabled) }
+    }
+
+    fun updateSmartBatterySaverEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(smartBatterySaverEnabled = enabled) }
+        PhononEngineManager.setIdleAutoUnloadEnabled(enabled)
+        viewModelScope.launch { settingsStore.setSmartBatterySaverEnabled(enabled) }
+    }
+
+    fun updateLookaheadPrefetchEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(lookaheadPrefetchEnabled = enabled) }
+        viewModelScope.launch { settingsStore.setLookaheadPrefetchEnabled(enabled) }
     }
 
     fun updateCustomDictOriginalInput(value: String) {
@@ -484,6 +501,71 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun exportTestAudioToWav(uri: Uri) {
+        val state = _uiState.value
+        val model = state.activeModel
+        if (model == null) {
+            _uiState.update {
+                it.copy(errorMessage = "Najpierw pobierz lub zaimportuj model w zakładce „Modele”.")
+            }
+            return
+        }
+        if (state.testText.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "Wpisz tekst do zapisania jako plik WAV.") }
+            return
+        }
+        if (state.isExportingWav) return
+
+        val cancelToken = AtomicBoolean(false)
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(isExportingWav = true, errorMessage = null, statusMessage = "Generowanie pliku WAV…")
+            }
+            try {
+                val metrics = withContext(Dispatchers.IO) {
+                    PhononEngineManager.exportToWavStream(
+                        modelId = model.id,
+                        modelDir = model.dir,
+                        languageIso1 = state.activeLanguageIso1,
+                        voiceName = state.activeVoiceId,
+                        dialogueVoiceName = state.dialogueVoiceId,
+                        text = state.testText,
+                        speechRatePercent = state.testSpeechRate,
+                        pitchPercent = state.testPitch,
+                        headingPauseMs = state.headingPauseMs,
+                        paragraphPauseMs = state.paragraphPauseMs,
+                        autoProsodyEnabled = state.autoProsodyEnabled,
+                        expressionIntensityPercent = state.expressionIntensityPercent,
+                        polishNormalizationEnabled = state.polishNormalizationEnabled,
+                        customDictionary = state.customDictionary.associate { it.original to it.phonetic },
+                        batchNeutralSentences = state.smartBatterySaverEnabled,
+                        cacheDir = app.cacheDir,
+                        cancelToken = cancelToken,
+                        openOutputStream = {
+                            app.contentResolver.openOutputStream(uri, "wt")
+                                ?: throw IllegalStateException("Nie można otworzyć pliku WAV do zapisu.")
+                        },
+                    )
+                }
+                val sec = String.format(java.util.Locale.US, "%.1f", metrics.audioDurationMs / 1000.0)
+                val msg = "Zapisano plik WAV ($sec s, ${metrics.sampleRate} Hz)."
+                Toast.makeText(app, msg, Toast.LENGTH_LONG).show()
+                _uiState.update {
+                    it.copy(
+                        isExportingWav = false,
+                        lastMetrics = metrics,
+                        statusMessage = msg,
+                        errorMessage = null,
+                    )
+                }
+            } catch (t: Throwable) {
+                val err = "Błąd eksportu WAV: ${t.message ?: t}"
+                Toast.makeText(app, err, Toast.LENGTH_LONG).show()
+                _uiState.update { it.copy(isExportingWav = false, errorMessage = err) }
+            }
+        }
+    }
+
     fun playTest() {
         val state = _uiState.value
         val model = state.activeModel
@@ -569,6 +651,8 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
                     expressionIntensityPercent = stateSnapshot.expressionIntensityPercent,
                     polishNormalizationEnabled = stateSnapshot.polishNormalizationEnabled,
                     customDictionary = stateSnapshot.customDictionary.associate { it.original to it.phonetic },
+                    batchNeutralSentences = stateSnapshot.smartBatterySaverEnabled,
+                    lookaheadPrefetchEnabled = stateSnapshot.lookaheadPrefetchEnabled,
                     cancelToken = token,
                 )
                 _uiState.update { it.copy(lastMetrics = metrics) }

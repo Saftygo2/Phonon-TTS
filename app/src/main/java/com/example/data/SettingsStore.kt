@@ -44,6 +44,8 @@ data class AppPreferences(
     val autoProsodyEnabled: Boolean = true,
     val expressionIntensityPercent: Int = EmotionTextAnalyzer.DEFAULT_EXPRESSION_INTENSITY_PERCENT,
     val polishNormalizationEnabled: Boolean = true,
+    val smartBatterySaverEnabled: Boolean = true,
+    val lookaheadPrefetchEnabled: Boolean = true,
     val customDictionary: List<CustomPronunciationRule> = emptyList(),
     val cachedVoicesJsonl: String = "",
 )
@@ -68,6 +70,8 @@ class SettingsStore(private val context: Context) {
         val AUTO_PROSODY_ENABLED = booleanPreferencesKey("auto_prosody_enabled")
         val EXPRESSION_INTENSITY_PERCENT = intPreferencesKey("expression_intensity_percent")
         val POLISH_NORMALIZATION_ENABLED = booleanPreferencesKey("polish_normalization_enabled")
+        val SMART_BATTERY_SAVER_ENABLED = booleanPreferencesKey("smart_battery_saver_enabled")
+        val LOOKAHEAD_PREFETCH_ENABLED = booleanPreferencesKey("lookahead_prefetch_enabled")
         val CUSTOM_DICTIONARY_JSON = stringPreferencesKey("custom_dictionary_json")
         val CACHED_VOICES_JSONL = stringPreferencesKey("cached_voices_jsonl")
     }
@@ -86,6 +90,8 @@ class SettingsStore(private val context: Context) {
             expressionIntensityPercent = (prefs[Keys.EXPRESSION_INTENSITY_PERCENT]
                 ?: EmotionTextAnalyzer.DEFAULT_EXPRESSION_INTENSITY_PERCENT).coerceIn(0, 150),
             polishNormalizationEnabled = prefs[Keys.POLISH_NORMALIZATION_ENABLED] ?: true,
+            smartBatterySaverEnabled = prefs[Keys.SMART_BATTERY_SAVER_ENABLED] ?: true,
+            lookaheadPrefetchEnabled = prefs[Keys.LOOKAHEAD_PREFETCH_ENABLED] ?: true,
             customDictionary = parseCustomDictionary(prefs[Keys.CUSTOM_DICTIONARY_JSON]),
             cachedVoicesJsonl = prefs[Keys.CACHED_VOICES_JSONL].orEmpty(),
         )
@@ -174,6 +180,18 @@ class SettingsStore(private val context: Context) {
         }
     }
 
+    suspend fun setSmartBatterySaverEnabled(enabled: Boolean) {
+        context.phononDataStore.edit { prefs ->
+            prefs[Keys.SMART_BATTERY_SAVER_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setLookaheadPrefetchEnabled(enabled: Boolean) {
+        context.phononDataStore.edit { prefs ->
+            prefs[Keys.LOOKAHEAD_PREFETCH_ENABLED] = enabled
+        }
+    }
+
     suspend fun addCustomPronunciationRule(original: String, phonetic: String) {
         val cleanOriginal = original.trim()
         val cleanPhonetic = phonetic.trim()
@@ -214,6 +232,8 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.AUTO_PROSODY_ENABLED] = backup.autoProsodyEnabled
             prefs[Keys.EXPRESSION_INTENSITY_PERCENT] = backup.expressionIntensityPercent.coerceIn(0, 150)
             prefs[Keys.POLISH_NORMALIZATION_ENABLED] = backup.polishNormalizationEnabled
+            prefs[Keys.SMART_BATTERY_SAVER_ENABLED] = backup.smartBatterySaverEnabled
+            prefs[Keys.LOOKAHEAD_PREFETCH_ENABLED] = backup.lookaheadPrefetchEnabled
             prefs[Keys.TEST_SPEECH_RATE] = backup.testSpeechRate.coerceIn(50, 250)
             prefs[Keys.TEST_PITCH] = backup.testPitch.coerceIn(50, 200)
 

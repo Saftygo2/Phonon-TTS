@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BatterySaver
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -86,6 +87,8 @@ fun VoicesSettingsTab(
     onAutoProsodyEnabledChange: (Boolean) -> Unit,
     onExpressionIntensityChange: (Int) -> Unit,
     onPolishNormalizationEnabledChange: (Boolean) -> Unit,
+    onSmartBatterySaverEnabledChange: (Boolean) -> Unit,
+    onLookaheadPrefetchEnabledChange: (Boolean) -> Unit,
     onCustomDictOriginalChange: (String) -> Unit,
     onCustomDictPhoneticChange: (String) -> Unit,
     onAddCustomDictRule: () -> Unit,
@@ -554,6 +557,91 @@ fun VoicesSettingsTab(
                                 )
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        // 1d. Wydajność i bateria
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                shape = MaterialTheme.shapes.large,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            Icons.Rounded.BatterySaver,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Text("Wydajność i bateria", style = MaterialTheme.typography.titleMedium)
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                "Inteligentne oszczędzanie baterii",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Text(
+                                if (state.smartBatterySaverEnabled) {
+                                    "Usypia model po 3 min bezczynności i łączy neutralne zdania (do 300 znaków)"
+                                } else {
+                                    "Model pozostaje stale w RAM; każde zdanie syntetyzowane osobno"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = state.smartBatterySaverEnabled,
+                            onCheckedChange = onSmartBatterySaverEnabledChange,
+                            modifier = Modifier.testTag("smart_battery_saver_switch"),
+                        )
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                "Buforowanie z wyprzedzeniem (płynne przejścia)",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Text(
+                                if (state.lookaheadPrefetchEnabled) {
+                                    "Aktywne: kolejkuje maksymalnie 2 kolejne zdania z wyprzedzeniem"
+                                } else {
+                                    "Wyłączone: synteza sekwencyjna zdanie po zdaniu"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = state.lookaheadPrefetchEnabled,
+                            onCheckedChange = onLookaheadPrefetchEnabledChange,
+                            modifier = Modifier.testTag("lookahead_prefetch_switch"),
+                        )
                     }
                 }
             }

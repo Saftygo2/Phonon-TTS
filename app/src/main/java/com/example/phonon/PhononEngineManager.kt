@@ -3,15 +3,32 @@ package com.example.phonon
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.os.SystemClock
 import android.system.Os
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.OutputStream
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 data class ModelMetadata(
@@ -25,6 +42,19 @@ data class SynthesisMetrics(
     val audioDurationMs: Double,
     val rtf: Double,
     val sampleRate: Int,
+)
+
+data class AudioSegmentChunk(
+    val index: Int,
+    val total: Int,
+    val displayText: String,
+    val pcmBytes: ByteArray,
+    val byteCount: Int,
+    val pauseBytes: ByteArray?,
+    val ttfaMs: Double,
+    val synthMs: Double,
+    val speechSamples: Long,
+    val silenceSamples: Long,
 )
 
 sealed interface EngineLoadState {
@@ -44,19 +74,37 @@ sealed interface EngineLoadState {
 /**
  * Centralny, bezpieczny wątkowo menedżer kontekstu natywnego PhononTTS.
  *
- * Wszystkie wywołania JNI/FFI (tworzenie, zmiana głosu/języka, synteza, zwalnianie)
- * są serializowane na dedykowanym jednowątkowym dispatcherze [ffiExecutor], ponieważ
- * kontekst GGUF w `libptts_ffi.so` nie jest thread-safe przy równoczesnym wywołaniu.
+ * - Serializuje wszystkie wywołania JNI/FFI na jednowątkowym [ffiExecutor].
+ * - Automatycznie usypia (zwalnia) model z pamięci RAM po 3 minutach bezczynności
+ *   ([IDLE_UNLOAD_TIMEOUT_MS]) przy włączonym trybie oszczędzania baterii.
+ * - Rozdziela generowanie segmentów od odtwarzania przez kolejkę [Channel] z limitem 2 segmentów
+ *   do przodu (`Lookahead Prefetch`) dla płynnego czytania bez mikro-przerw.
  */
 object PhononEngineManager {
     private const val TAG = "PhononEngineManager"
     const val DEFAULT_SAMPLE_RATE = 24000
+    const val IDLE_UNLOAD_TIMEOUT_MS = 3L * 60L * 1000L
+    const val LOOKAHEAD_PREFETCH_LIMIT = 2
 
     private val ffiExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "PhononFfiThread").apply {
             priority = Thread.MAX_PRIORITY - 1
         }
     }
+
+    private val idleScheduler = Executors.newSingleThreadScheduledExecutor { runnable ->
+        Thread(runnable, "PhononIdleUnload").apply {
+            isDaemon = true
+        }
+    }
+    private val consumerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val idleLock = Any()
+    @Volatile
+    private var idleAutoUnloadEnabled: Boolean = true
+    private var activeOperationsCount: Int = 0
+    private var lastActivityElapsedMs: Long = 0L
+    private var idleUnloadFuture: ScheduledFuture<*>? = null
 
     private var loadedModelId: String? = null
     private var loadedModelDir: File? = null
@@ -82,6 +130,81 @@ object PhononEngineManager {
 
     @Volatile
     private var activePauseFlag: AtomicBoolean? = null
+
+    fun setIdleAutoUnloadEnabled(enabled: Boolean) {
+        synchronized(idleLock) {
+            idleAutoUnloadEnabled = enabled
+            if (!enabled) {
+                idleUnloadFuture?.cancel(false)
+                idleUnloadFuture = null
+            } else if (activeOperationsCount == 0 && loadedTts != null) {
+                lastActivityElapsedMs = SystemClock.elapsedRealtime()
+                scheduleIdleUnloadLocked()
+            }
+        }
+    }
+
+    private fun onSynthesisStart() {
+        synchronized(idleLock) {
+            activeOperationsCount++
+            idleUnloadFuture?.cancel(false)
+            idleUnloadFuture = null
+            lastActivityElapsedMs = SystemClock.elapsedRealtime()
+        }
+    }
+
+    private fun onSynthesisFinish() {
+        synchronized(idleLock) {
+            activeOperationsCount = maxOf(0, activeOperationsCount - 1)
+            lastActivityElapsedMs = SystemClock.elapsedRealtime()
+            if (activeOperationsCount == 0 && idleAutoUnloadEnabled) {
+                scheduleIdleUnloadLocked()
+            }
+        }
+    }
+
+    private fun scheduleIdleUnloadLocked(delayMs: Long = IDLE_UNLOAD_TIMEOUT_MS) {
+        idleUnloadFuture?.cancel(false)
+        idleUnloadFuture = idleScheduler.schedule(
+            {
+                ffiExecutor.execute {
+                    val shouldFree = synchronized(idleLock) {
+                        val elapsed = SystemClock.elapsedRealtime() - lastActivityElapsedMs
+                        activeOperationsCount == 0 &&
+                            idleAutoUnloadEnabled &&
+                            loadedTts != null &&
+                            elapsed >= delayMs - 1000L
+                    }
+                    if (shouldFree) {
+                        Log.i(TAG, "Idle timeout reached (3 min) — freeing native model from RAM.")
+                        freeModelOnFfiThread()
+                    }
+                }
+            },
+            delayMs,
+            TimeUnit.MILLISECONDS,
+        )
+    }
+
+    fun freeModel() {
+        ffiExecutor.execute {
+            val isIdle = synchronized(idleLock) { activeOperationsCount == 0 }
+            if (isIdle) {
+                freeModelOnFfiThread()
+            }
+        }
+    }
+
+    private fun freeModelOnFfiThread() {
+        loadedTts?.close()
+        loadedTts = null
+        loadedModelId = null
+        loadedModelDir = null
+        loadedMetadata = null
+        loadedLanguageIso1 = null
+        loadedVoiceName = null
+        _loadState.value = EngineLoadState.Idle
+    }
 
     fun readMetadata(modelDir: File): ModelMetadata {
         val configFile = File(modelDir, "config.json")
@@ -144,6 +267,12 @@ object PhononEngineManager {
         ffiExecutor.execute {
             try {
                 val ready = loadOnFfiThread(modelId, modelDir)
+                synchronized(idleLock) {
+                    lastActivityElapsedMs = SystemClock.elapsedRealtime()
+                    if (activeOperationsCount == 0 && idleAutoUnloadEnabled) {
+                        scheduleIdleUnloadLocked()
+                    }
+                }
                 result.complete(ready)
             } catch (t: Throwable) {
                 Log.e(TAG, "Failed loading model $modelId", t)
@@ -159,7 +288,14 @@ object PhononEngineManager {
     fun ensureLoadedBlocking(modelId: String, modelDir: File): EngineLoadState.Ready? {
         val future = ffiExecutor.submit<EngineLoadState.Ready?> {
             try {
-                loadOnFfiThread(modelId, modelDir)
+                loadOnFfiThread(modelId, modelDir).also {
+                    synchronized(idleLock) {
+                        lastActivityElapsedMs = SystemClock.elapsedRealtime()
+                        if (activeOperationsCount == 0 && idleAutoUnloadEnabled) {
+                            scheduleIdleUnloadLocked()
+                        }
+                    }
+                }
             } catch (t: Throwable) {
                 Log.e(TAG, "ensureLoadedBlocking failed", t)
                 _loadState.value = EngineLoadState.Error(modelId, t.message ?: t.toString())
@@ -181,13 +317,7 @@ object PhononEngineManager {
             ).also { _loadState.value = it }
         }
 
-        loadedTts?.close()
-        loadedTts = null
-        loadedModelId = null
-        loadedModelDir = null
-        loadedMetadata = null
-        loadedLanguageIso1 = null
-        loadedVoiceName = null
+        freeModelOnFfiThread()
 
         if (!isModelComplete(modelDir)) {
             val msg = "Model w folderze ${modelDir.name} jest niekompletny."
@@ -245,14 +375,7 @@ object PhononEngineManager {
         val done = CompletableDeferred<Unit>()
         ffiExecutor.execute {
             if (loadedModelId == modelId) {
-                loadedTts?.close()
-                loadedTts = null
-                loadedModelId = null
-                loadedModelDir = null
-                loadedMetadata = null
-                loadedLanguageIso1 = null
-                loadedVoiceName = null
-                _loadState.value = EngineLoadState.Idle
+                freeModelOnFfiThread()
             }
             done.complete(Unit)
         }
@@ -327,6 +450,7 @@ object PhononEngineManager {
         onPcm16: (bytes: ByteArray, byteCount: Int) -> Boolean,
     ): SynthesisMetrics {
         activeCancelFlag = cancelToken
+        onSynthesisStart()
         val future = ffiExecutor.submit<SynthesisMetrics> {
             val ready = loadOnFfiThread(modelId, modelDir)
             val tts = loadedTts ?: throw IllegalStateException("Brak załadowanego modelu")
@@ -384,13 +508,122 @@ object PhononEngineManager {
             if (activeCancelFlag === cancelToken) {
                 activeCancelFlag = null
             }
+            onSynthesisFinish()
         }
     }
 
     /**
-     * Syntetyzuje i odtwarza tekst podzielony na zdania przez [EmotionTextAnalyzer]
-     * z dynamiczną zmianą głosu dialogowego, modulacją prosodii w [SonicAudioProcessor]
-     * i buforami ciszy PCM bezpośrednio przez [AudioTrack].
+     * Wielozdaniowa synteza dla systemowego [android.speech.tts.TextToSpeechService] z buforowaniem
+     * z wyprzedzeniem (`Lookahead Prefetch`, max 2 segmenty w kanale [Channel]).
+     */
+    fun streamPrefetchedSegmentsBlocking(
+        modelId: String,
+        modelDir: File,
+        languageIso1: String,
+        narratorVoiceName: String?,
+        dialogueVoiceName: String?,
+        sentences: List<AnalyzedSentence>,
+        systemRate: Float,
+        systemPitch: Float,
+        polishNormalizationEnabled: Boolean,
+        customDictionary: Map<String, String>,
+        cancelToken: AtomicBoolean,
+        onAudioBytes: (bytes: ByteArray, byteCount: Int) -> Boolean,
+    ) {
+        if (sentences.isEmpty() || cancelToken.get()) return
+        activeCancelFlag = cancelToken
+        onSynthesisStart()
+
+        val channel = Channel<AudioSegmentChunk>(capacity = LOOKAHEAD_PREFETCH_LIMIT)
+        val lookaheadPermits = Semaphore(LOOKAHEAD_PREFETCH_LIMIT)
+        val producerCancel = AtomicBoolean(false)
+
+        val producerFuture = ffiExecutor.submit {
+            try {
+                val ready = loadOnFfiThread(modelId, modelDir)
+                val tts = loadedTts ?: throw IllegalStateException("Brak załadowanego modelu")
+                val resolvedNarrator = resolveVoiceName(narratorVoiceName, ready.voices)
+                val resolvedDialogue = dialogueVoiceName?.takeIf { it.isNotBlank() && it in ready.voices }
+
+                for ((index, sentence) in sentences.withIndex()) {
+                    if (cancelToken.get() || producerCancel.get()) break
+                    if (index > 0) {
+                        while (!cancelToken.get() && !producerCancel.get()) {
+                            if (lookaheadPermits.tryAcquire(40L, TimeUnit.MILLISECONDS)) break
+                        }
+                        if (cancelToken.get() || producerCancel.get()) break
+                    }
+
+                    val chunk = synthesizeSentenceChunkOnFfiThread(
+                        tts = tts,
+                        ready = ready,
+                        sentence = sentence,
+                        index = index,
+                        total = sentences.size,
+                        languageIso1 = languageIso1,
+                        narratorVoice = resolvedNarrator,
+                        dialogueVoice = resolvedDialogue,
+                        baseSpeed = systemRate,
+                        basePitch = systemPitch,
+                        polishNormalizationEnabled = polishNormalizationEnabled,
+                        customDictionary = customDictionary,
+                        cancelToken = cancelToken,
+                        producerCancel = producerCancel,
+                    ) ?: continue
+
+                    if (cancelToken.get() || producerCancel.get()) break
+                    runBlocking {
+                        channel.send(chunk)
+                    }
+                }
+                channel.close()
+            } catch (_: CancellationException) {
+                channel.close()
+            } catch (t: Throwable) {
+                if (!cancelToken.get() && !producerCancel.get()) {
+                    channel.close(t)
+                } else {
+                    channel.close()
+                }
+            }
+        }
+
+        try {
+            runBlocking {
+                while (!cancelToken.get()) {
+                    val result = channel.receiveCatching()
+                    if (result.isClosed) {
+                        result.exceptionOrNull()?.let { throw it }
+                        break
+                    }
+                    val chunk = result.getOrThrow()
+                    if (chunk.byteCount > 0 && !onAudioBytes(chunk.pcmBytes, chunk.byteCount)) {
+                        producerCancel.set(true)
+                        break
+                    }
+                    val pause = chunk.pauseBytes
+                    if (pause != null && pause.isNotEmpty() && !onAudioBytes(pause, pause.size)) {
+                        producerCancel.set(true)
+                        break
+                    }
+                    lookaheadPermits.release()
+                }
+            }
+        } finally {
+            producerCancel.set(true)
+            channel.cancel()
+            runCatching { producerFuture.get(1500L, TimeUnit.MILLISECONDS) }
+            if (activeCancelFlag === cancelToken) {
+                activeCancelFlag = null
+            }
+            onSynthesisFinish()
+        }
+    }
+
+    /**
+     * Syntetyzuje i odtwarza tekst podzielony na zdania przez [EmotionTextAnalyzer].
+     * Gdy [lookaheadPrefetchEnabled] jest aktywne dla żądań wielozdaniowych, używa kolejki
+     * Producent/Konsument ([Channel] z limitem 2 segmentów do przodu) eliminującej mikro-przerwy.
      */
     suspend fun playPreview(
         modelId: String,
@@ -407,6 +640,8 @@ object PhononEngineManager {
         expressionIntensityPercent: Int = EmotionTextAnalyzer.DEFAULT_EXPRESSION_INTENSITY_PERCENT,
         polishNormalizationEnabled: Boolean = true,
         customDictionary: Map<String, String> = emptyMap(),
+        batchNeutralSentences: Boolean = true,
+        lookaheadPrefetchEnabled: Boolean = true,
         cancelToken: AtomicBoolean,
         pauseToken: AtomicBoolean = AtomicBoolean(false),
         onSegmentStarted: ((segmentText: String, index: Int, total: Int) -> Unit)? = null,
@@ -415,52 +650,68 @@ object PhononEngineManager {
         activePauseFlag = pauseToken
         _isPlaying.value = true
         _isPaused.value = pauseToken.get()
+        onSynthesisStart()
+
         val deferred = CompletableDeferred<SynthesisMetrics>()
-        var track: AudioTrack? = null
+
+        val sentences = EmotionTextAnalyzer.analyze(
+            rawText = text,
+            headingPauseMs = headingPauseMs,
+            paragraphPauseMs = paragraphPauseMs,
+            autoProsodyEnabled = autoProsodyEnabled,
+            expressionIntensityPercent = expressionIntensityPercent,
+            batchNeutralSentences = batchNeutralSentences,
+        )
+
+        if (sentences.isEmpty()) {
+            _isPaused.value = false
+            _isPlaying.value = false
+            onSynthesisFinish()
+            return SynthesisMetrics(0.0, 0.0, 0.0, 0.0, DEFAULT_SAMPLE_RATE)
+        }
+
+        if (lookaheadPrefetchEnabled && sentences.size > 1) {
+            consumerScope.launch {
+                try {
+                    val metrics = playPreviewLookaheadConsumer(
+                        modelId = modelId,
+                        modelDir = modelDir,
+                        languageIso1 = languageIso1,
+                        voiceName = voiceName,
+                        dialogueVoiceName = dialogueVoiceName,
+                        sentences = sentences,
+                        speechRatePercent = speechRatePercent,
+                        pitchPercent = pitchPercent,
+                        polishNormalizationEnabled = polishNormalizationEnabled,
+                        customDictionary = customDictionary,
+                        cancelToken = cancelToken,
+                        pauseToken = pauseToken,
+                        onSegmentStarted = onSegmentStarted,
+                    )
+                    _lastMetrics.value = metrics
+                    deferred.complete(metrics)
+                } catch (t: Throwable) {
+                    deferred.completeExceptionally(t)
+                } finally {
+                    cleanupPlaybackFlags(cancelToken, pauseToken)
+                    onSynthesisFinish()
+                }
+            }
+            return deferred.await()
+        }
+
         ffiExecutor.execute {
+            var track: AudioTrack? = null
             try {
                 val ready = loadOnFfiThread(modelId, modelDir)
                 val tts = loadedTts!!
                 val sampleRate = ready.sampleRate
-                val sentences = EmotionTextAnalyzer.analyze(
-                    rawText = text,
-                    headingPauseMs = headingPauseMs,
-                    paragraphPauseMs = paragraphPauseMs,
-                    autoProsodyEnabled = autoProsodyEnabled,
-                    expressionIntensityPercent = expressionIntensityPercent,
-                )
 
                 val narratorVoice = resolveVoiceName(voiceName, ready.voices)
                 val dialogueVoice = dialogueVoiceName
                     ?.takeIf { it.isNotBlank() && it in ready.voices }
 
-                val minBufferSize = AudioTrack.getMinBufferSize(
-                    sampleRate,
-                    AudioFormat.CHANNEL_OUT_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                ).coerceAtLeast(sampleRate / 2)
-                val streamBufferBytes = maxOf(minBufferSize * 2, sampleRate).let { size ->
-                    if (size % 2 == 0) size else size + 1
-                }
-
-                val audioTrack = AudioTrack.Builder()
-                    .setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                            .build(),
-                    )
-                    .setAudioFormat(
-                        AudioFormat.Builder()
-                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                            .setSampleRate(sampleRate)
-                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                            .build(),
-                    )
-                    .setBufferSizeInBytes(streamBufferBytes)
-                    .setTransferMode(AudioTrack.MODE_STREAM)
-                    .build()
-
+                val audioTrack = createStreamingAudioTrack(sampleRate)
                 track = audioTrack
                 audioTrack.play()
 
@@ -529,28 +780,9 @@ object PhononEngineManager {
                     }
                 }
 
-                val totalFramesWritten = speechSamples + silenceSamples
-                if (!cancelToken.get() && totalFramesWritten > 0L) {
-                    var startWaitMs = android.os.SystemClock.elapsedRealtime()
-                    val headNow = audioTrack.playbackHeadPosition.toLong() and 0xFFFFFFFFL
-                    val remainingMs = ((totalFramesWritten - headNow).coerceAtLeast(0L) * 1000L) / sampleRate
-                    val maxWaitMs = remainingMs.coerceIn(0L, 5000L) + 150L
-                    while (!cancelToken.get()) {
-                        if (pauseToken.get()) {
-                            if (!waitIfPaused(audioTrack, cancelToken, pauseToken)) break
-                            startWaitMs = android.os.SystemClock.elapsedRealtime()
-                        }
-                        val playedFrames = audioTrack.playbackHeadPosition.toLong() and 0xFFFFFFFFL
-                        if (playedFrames >= totalFramesWritten) break
-                        if (android.os.SystemClock.elapsedRealtime() - startWaitMs >= maxWaitMs) break
-                        try {
-                            Thread.sleep(20L)
-                        } catch (_: InterruptedException) {
-                            break
-                        }
-                    }
-                }
+                drainAudioTrack(audioTrack, speechSamples + silenceSamples, sampleRate, cancelToken, pauseToken)
 
+                val totalFramesWritten = speechSamples + silenceSamples
                 val speechAudioMs = (speechSamples.toDouble() / sampleRate) * 1000.0
                 val totalAudioMs = (totalFramesWritten.toDouble() / sampleRate) * 1000.0
                 val rtf = if (speechAudioMs > 0.0) totalSynthMs / speechAudioMs else 0.0
@@ -566,29 +798,521 @@ object PhononEngineManager {
             } catch (t: Throwable) {
                 deferred.completeExceptionally(t)
             } finally {
-                if (activeCancelFlag === cancelToken) {
-                    activeCancelFlag = null
-                }
-                if (activePauseFlag === pauseToken) {
-                    activePauseFlag = null
-                }
-                _isPaused.value = false
-                _isPlaying.value = false
-                try {
-                    if (cancelToken.get()) {
-                        track?.pause()
-                        track?.flush()
-                    }
-                    track?.stop()
-                } catch (_: Exception) {
-                }
-                try {
-                    track?.release()
-                } catch (_: Exception) {
-                }
+                releaseAudioTrack(track, cancelToken)
+                cleanupPlaybackFlags(cancelToken, pauseToken)
+                onSynthesisFinish()
             }
         }
         return deferred.await()
+    }
+
+    private suspend fun playPreviewLookaheadConsumer(
+        modelId: String,
+        modelDir: File,
+        languageIso1: String,
+        voiceName: String?,
+        dialogueVoiceName: String?,
+        sentences: List<AnalyzedSentence>,
+        speechRatePercent: Int,
+        pitchPercent: Int,
+        polishNormalizationEnabled: Boolean,
+        customDictionary: Map<String, String>,
+        cancelToken: AtomicBoolean,
+        pauseToken: AtomicBoolean,
+        onSegmentStarted: ((segmentText: String, index: Int, total: Int) -> Unit)?,
+    ): SynthesisMetrics {
+        val ready = ensureLoaded(modelId, modelDir)
+        val sampleRate = ready.sampleRate
+        val audioTrack = createStreamingAudioTrack(sampleRate)
+        audioTrack.play()
+
+        val baseSpeed = (speechRatePercent / 100f).coerceIn(0.25f, 4.0f)
+        val basePitch = (pitchPercent / 100f).coerceIn(0.25f, 4.0f)
+
+        var firstTtfaMs: Double? = null
+        var totalSynthMs = 0.0
+        var speechSamples = 0L
+        var silenceSamples = 0L
+        var nextSegmentIndex = 0
+
+        try {
+            while (nextSegmentIndex < sentences.size && !cancelToken.get()) {
+                if (pauseToken.get()) {
+                    if (!waitIfPaused(audioTrack, cancelToken, pauseToken)) break
+                }
+
+                val channel = Channel<AudioSegmentChunk>(capacity = LOOKAHEAD_PREFETCH_LIMIT)
+                val lookaheadPermits = Semaphore(LOOKAHEAD_PREFETCH_LIMIT)
+                val producerCancel = AtomicBoolean(false)
+                val batchStartIdx = nextSegmentIndex
+
+                ffiExecutor.execute {
+                    try {
+                        val readyOnFfi = loadOnFfiThread(modelId, modelDir)
+                        val tts = loadedTts ?: throw IllegalStateException("Brak załadowanego modelu")
+                        val narrator = resolveVoiceName(voiceName, readyOnFfi.voices)
+                        val dialogue = dialogueVoiceName?.takeIf { it.isNotBlank() && it in readyOnFfi.voices }
+
+                        for (idx in batchStartIdx until sentences.size) {
+                            if (cancelToken.get() || producerCancel.get()) break
+                            if (idx > batchStartIdx) {
+                                while (!cancelToken.get() && !producerCancel.get()) {
+                                    if (lookaheadPermits.tryAcquire(40L, TimeUnit.MILLISECONDS)) break
+                                }
+                                if (cancelToken.get() || producerCancel.get()) break
+                            }
+
+                            val chunk = synthesizeSentenceChunkOnFfiThread(
+                                tts = tts,
+                                ready = readyOnFfi,
+                                sentence = sentences[idx],
+                                index = idx,
+                                total = sentences.size,
+                                languageIso1 = languageIso1,
+                                narratorVoice = narrator,
+                                dialogueVoice = dialogue,
+                                baseSpeed = baseSpeed,
+                                basePitch = basePitch,
+                                polishNormalizationEnabled = polishNormalizationEnabled,
+                                customDictionary = customDictionary,
+                                cancelToken = cancelToken,
+                                producerCancel = producerCancel,
+                            ) ?: continue
+
+                            if (cancelToken.get() || producerCancel.get()) break
+                            runBlocking {
+                                channel.send(chunk)
+                            }
+                        }
+                        channel.close()
+                    } catch (_: CancellationException) {
+                        channel.close()
+                    } catch (t: Throwable) {
+                        if (!cancelToken.get() && !producerCancel.get()) {
+                            channel.close(t)
+                        } else {
+                            channel.close()
+                        }
+                    }
+                }
+
+                var interruptedByPause = false
+                try {
+                    while (!cancelToken.get()) {
+                        val received = channel.receiveCatching()
+                        if (received.isClosed) {
+                            received.exceptionOrNull()?.let { throw it }
+                            nextSegmentIndex = sentences.size
+                            break
+                        }
+
+                        val chunk = received.getOrThrow()
+                        nextSegmentIndex = chunk.index + 1
+
+                        if (firstTtfaMs == null && chunk.ttfaMs > 0.0) {
+                            firstTtfaMs = chunk.ttfaMs
+                        }
+                        totalSynthMs += chunk.synthMs
+                        onSegmentStarted?.invoke(chunk.displayText, chunk.index, chunk.total)
+
+                        var offset = 0
+                        val chunkLimit = 4096
+                        while (offset < chunk.byteCount && !cancelToken.get()) {
+                            if (pauseToken.get()) {
+                                // Przy pauzie natychmiast anuluj zadanie Producenta i wyczyść bufor kolejki
+                                producerCancel.set(true)
+                                channel.cancel()
+                                interruptedByPause = true
+                                if (!waitIfPaused(audioTrack, cancelToken, pauseToken)) break
+                            }
+                            if (cancelToken.get()) break
+                            val len = minOf(chunkLimit, chunk.byteCount - offset)
+                            val written = audioTrack.write(chunk.pcmBytes, offset, len, AudioTrack.WRITE_BLOCKING)
+                            if (written < 0) break
+                            speechSamples += written / 2
+                            offset += written
+                        }
+
+                        if (cancelToken.get()) break
+
+                        val pause = chunk.pauseBytes
+                        if (pause != null && pause.isNotEmpty()) {
+                            var pOff = 0
+                            while (pOff < pause.size && !cancelToken.get()) {
+                                if (pauseToken.get()) {
+                                    producerCancel.set(true)
+                                    channel.cancel()
+                                    interruptedByPause = true
+                                    if (!waitIfPaused(audioTrack, cancelToken, pauseToken)) break
+                                }
+                                if (cancelToken.get()) break
+                                val len = minOf(chunkLimit, pause.size - pOff)
+                                val written = audioTrack.write(pause, pOff, len, AudioTrack.WRITE_BLOCKING)
+                                if (written < 0) break
+                                silenceSamples += written / 2
+                                pOff += written
+                            }
+                        }
+
+                        if (cancelToken.get()) break
+                        if (interruptedByPause) {
+                            // Wznów kolejkowanie Producenta od kolejnego segmentu (`nextSegmentIndex`)
+                            break
+                        }
+                        lookaheadPermits.release()
+                    }
+                } finally {
+                    producerCancel.set(true)
+                    channel.cancel()
+                }
+            }
+
+            drainAudioTrack(audioTrack, speechSamples + silenceSamples, sampleRate, cancelToken, pauseToken)
+
+            val totalFramesWritten = speechSamples + silenceSamples
+            val speechAudioMs = (speechSamples.toDouble() / sampleRate) * 1000.0
+            val totalAudioMs = (totalFramesWritten.toDouble() / sampleRate) * 1000.0
+            val rtf = if (speechAudioMs > 0.0) totalSynthMs / speechAudioMs else 0.0
+            return SynthesisMetrics(
+                ttfaMs = firstTtfaMs ?: 0.0,
+                totalMs = totalSynthMs,
+                audioDurationMs = totalAudioMs,
+                rtf = rtf,
+                sampleRate = sampleRate,
+            )
+        } finally {
+            releaseAudioTrack(audioTrack, cancelToken)
+        }
+    }
+
+    /**
+     * Eksportuje cały tekst (z normalizacją, emocjami, przełączaniem głosów, DSP i pauzami PCM)
+     * do pliku WAV (PCM 16-bit mono, z 44-bajtowym nagłówkiem RIFF/WAV) bez nadmiernego zużycia RAM.
+     */
+    suspend fun exportToWavStream(
+        modelId: String,
+        modelDir: File,
+        languageIso1: String,
+        voiceName: String?,
+        dialogueVoiceName: String?,
+        text: String,
+        speechRatePercent: Int,
+        pitchPercent: Int,
+        headingPauseMs: Int,
+        paragraphPauseMs: Int,
+        autoProsodyEnabled: Boolean,
+        expressionIntensityPercent: Int,
+        polishNormalizationEnabled: Boolean,
+        customDictionary: Map<String, String>,
+        batchNeutralSentences: Boolean,
+        cacheDir: File,
+        cancelToken: AtomicBoolean,
+        openOutputStream: () -> OutputStream,
+    ): SynthesisMetrics {
+        onSynthesisStart()
+        val deferred = CompletableDeferred<SynthesisMetrics>()
+        val tempPcm = File.createTempFile("phonon_export_", ".pcm", cacheDir)
+
+        ffiExecutor.execute {
+            try {
+                val ready = loadOnFfiThread(modelId, modelDir)
+                val tts = loadedTts ?: throw IllegalStateException("Brak załadowanego modelu")
+                val sampleRate = ready.sampleRate
+                val sentences = EmotionTextAnalyzer.analyze(
+                    rawText = text,
+                    headingPauseMs = headingPauseMs,
+                    paragraphPauseMs = paragraphPauseMs,
+                    autoProsodyEnabled = autoProsodyEnabled,
+                    expressionIntensityPercent = expressionIntensityPercent,
+                    batchNeutralSentences = batchNeutralSentences,
+                )
+
+                val narratorVoice = resolveVoiceName(voiceName, ready.voices)
+                val dialogueVoice = dialogueVoiceName?.takeIf { it.isNotBlank() && it in ready.voices }
+                val baseSpeed = (speechRatePercent / 100f).coerceIn(0.25f, 4.0f)
+                val basePitch = (pitchPercent / 100f).coerceIn(0.25f, 4.0f)
+
+                var totalPcmBytes = 0L
+                var speechSamples = 0L
+                var silenceSamples = 0L
+                var firstTtfaMs: Double? = null
+                var totalSynthMs = 0.0
+
+                BufferedOutputStream(FileOutputStream(tempPcm), 16384).use { pcmOut ->
+                    for (sentence in sentences) {
+                        if (cancelToken.get()) break
+                        val spokenText = if (polishNormalizationEnabled && languageIso1 == "pl") {
+                            PolishTextNormalizer.normalize(sentence.text, customDictionary)
+                        } else {
+                            sentence.text
+                        }
+                        if (spokenText.isBlank()) continue
+
+                        val targetVoice = if (sentence.isDialogue && dialogueVoice != null) {
+                            dialogueVoice
+                        } else {
+                            narratorVoice
+                        }
+                        applyLanguageAndVoiceOnFfiThread(tts, ready.voices, languageIso1, targetVoice)
+
+                        val sonic = SonicAudioProcessor(
+                            sampleRate = sampleRate,
+                            speed = (baseSpeed * sentence.prosody.speed).coerceIn(0.25f, 4.0f),
+                            pitch = (basePitch * sentence.prosody.pitch).coerceIn(0.25f, 4.0f),
+                            volume = sentence.prosody.volume,
+                            emotion = sentence.prosody.emotion,
+                        )
+
+                        val result = tts.speak(spokenText) { rawPcm ->
+                            if (cancelToken.get()) return@speak false
+                            sonic.processFloatToPcm16(rawPcm) { bytes, byteCount ->
+                                if (cancelToken.get()) return@processFloatToPcm16 false
+                                pcmOut.write(bytes, 0, byteCount)
+                                totalPcmBytes += byteCount
+                                speechSamples += byteCount / 2
+                                true
+                            }
+                        }
+
+                        if (firstTtfaMs == null && result.ttfaMs > 0.0) {
+                            firstTtfaMs = result.ttfaMs
+                        }
+                        totalSynthMs += result.totalMs
+
+                        if (!cancelToken.get()) {
+                            sonic.flushToPcm16 { bytes, byteCount ->
+                                if (cancelToken.get()) return@flushToPcm16 false
+                                pcmOut.write(bytes, 0, byteCount)
+                                totalPcmBytes += byteCount
+                                speechSamples += byteCount / 2
+                                true
+                            }
+                        }
+
+                        if (!cancelToken.get() && sentence.prosody.pauseAfterMs > 0) {
+                            val silence = TextSegmenter.buildSilencePcm16(sampleRate, sentence.prosody.pauseAfterMs)
+                            if (silence.isNotEmpty()) {
+                                pcmOut.write(silence)
+                                totalPcmBytes += silence.size
+                                silenceSamples += silence.size / 2
+                            }
+                        }
+                    }
+                    pcmOut.flush()
+                }
+
+                if (cancelToken.get()) {
+                    throw CancellationException("Eksport WAV został anulowany.")
+                }
+
+                val header = WavHeaderHelper.buildWavHeader(
+                    pcmDataSizeBytes = totalPcmBytes,
+                    sampleRate = sampleRate,
+                    channels = 1,
+                    bitsPerSample = 16,
+                )
+                openOutputStream().use { out ->
+                    out.write(header)
+                    BufferedInputStream(FileInputStream(tempPcm), 16384).use { pcmIn ->
+                        val copyBuf = ByteArray(16384)
+                        while (true) {
+                            val read = pcmIn.read(copyBuf)
+                            if (read <= 0) break
+                            out.write(copyBuf, 0, read)
+                        }
+                    }
+                    out.flush()
+                }
+
+                val totalFrames = speechSamples + silenceSamples
+                val speechMs = (speechSamples.toDouble() / sampleRate) * 1000.0
+                val totalAudioMs = (totalFrames.toDouble() / sampleRate) * 1000.0
+                val rtf = if (speechMs > 0.0) totalSynthMs / speechMs else 0.0
+                val metrics = SynthesisMetrics(
+                    ttfaMs = firstTtfaMs ?: 0.0,
+                    totalMs = totalSynthMs,
+                    audioDurationMs = totalAudioMs,
+                    rtf = rtf,
+                    sampleRate = sampleRate,
+                )
+                deferred.complete(metrics)
+            } catch (t: Throwable) {
+                deferred.completeExceptionally(t)
+            } finally {
+                runCatching { tempPcm.delete() }
+                onSynthesisFinish()
+            }
+        }
+        return deferred.await()
+    }
+
+    private fun synthesizeSentenceChunkOnFfiThread(
+        tts: PhononTTS,
+        ready: EngineLoadState.Ready,
+        sentence: AnalyzedSentence,
+        index: Int,
+        total: Int,
+        languageIso1: String,
+        narratorVoice: String?,
+        dialogueVoice: String?,
+        baseSpeed: Float,
+        basePitch: Float,
+        polishNormalizationEnabled: Boolean,
+        customDictionary: Map<String, String>,
+        cancelToken: AtomicBoolean,
+        producerCancel: AtomicBoolean,
+    ): AudioSegmentChunk? {
+        if (cancelToken.get() || producerCancel.get()) return null
+
+        val spokenText = if (polishNormalizationEnabled && languageIso1 == "pl") {
+            PolishTextNormalizer.normalize(sentence.text, customDictionary)
+        } else {
+            sentence.text
+        }
+        if (spokenText.isBlank()) return null
+
+        val targetVoice = if (sentence.isDialogue && dialogueVoice != null) {
+            dialogueVoice
+        } else {
+            narratorVoice
+        }
+        applyLanguageAndVoiceOnFfiThread(tts, ready.voices, languageIso1, targetVoice)
+
+        val sonic = SonicAudioProcessor(
+            sampleRate = ready.sampleRate,
+            speed = (baseSpeed * sentence.prosody.speed).coerceIn(0.25f, 4.0f),
+            pitch = (basePitch * sentence.prosody.pitch).coerceIn(0.25f, 4.0f),
+            volume = sentence.prosody.volume,
+            emotion = sentence.prosody.emotion,
+        )
+
+        val baos = ByteArrayOutputStream(16384)
+        var speechSamples = 0L
+        val result = tts.speak(spokenText) { rawPcm ->
+            if (cancelToken.get() || producerCancel.get()) return@speak false
+            sonic.processFloatToPcm16(rawPcm) { bytes, byteCount ->
+                if (cancelToken.get() || producerCancel.get()) return@processFloatToPcm16 false
+                baos.write(bytes, 0, byteCount)
+                speechSamples += byteCount / 2
+                true
+            }
+        }
+
+        if (cancelToken.get() || producerCancel.get()) return null
+
+        sonic.flushToPcm16 { bytes, byteCount ->
+            if (cancelToken.get() || producerCancel.get()) return@flushToPcm16 false
+            baos.write(bytes, 0, byteCount)
+            speechSamples += byteCount / 2
+            true
+        }
+
+        if (cancelToken.get() || producerCancel.get()) return null
+
+        val pauseBytes = if (sentence.prosody.pauseAfterMs > 0) {
+            TextSegmenter.buildSilencePcm16(ready.sampleRate, sentence.prosody.pauseAfterMs)
+                .takeIf { it.isNotEmpty() }
+        } else {
+            null
+        }
+        val silenceSamples = (pauseBytes?.size ?: 0) / 2L
+        val pcmBytes = baos.toByteArray()
+
+        return AudioSegmentChunk(
+            index = index,
+            total = total,
+            displayText = sentence.text,
+            pcmBytes = pcmBytes,
+            byteCount = pcmBytes.size,
+            pauseBytes = pauseBytes,
+            ttfaMs = result.ttfaMs,
+            synthMs = result.totalMs,
+            speechSamples = speechSamples,
+            silenceSamples = silenceSamples,
+        )
+    }
+
+    private fun createStreamingAudioTrack(sampleRate: Int): AudioTrack {
+        val minBufferSize = AudioTrack.getMinBufferSize(
+            sampleRate,
+            AudioFormat.CHANNEL_OUT_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+        ).coerceAtLeast(sampleRate / 2)
+        val streamBufferBytes = maxOf(minBufferSize * 2, sampleRate).let { size ->
+            if (size % 2 == 0) size else size + 1
+        }
+        return AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build(),
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(sampleRate)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build(),
+            )
+            .setBufferSizeInBytes(streamBufferBytes)
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .build()
+    }
+
+    private fun drainAudioTrack(
+        audioTrack: AudioTrack,
+        totalFramesWritten: Long,
+        sampleRate: Int,
+        cancelToken: AtomicBoolean,
+        pauseToken: AtomicBoolean,
+    ) {
+        if (!cancelToken.get() && totalFramesWritten > 0L) {
+            var startWaitMs = SystemClock.elapsedRealtime()
+            val headNow = audioTrack.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+            val remainingMs = ((totalFramesWritten - headNow).coerceAtLeast(0L) * 1000L) / sampleRate
+            val maxWaitMs = remainingMs.coerceIn(0L, 5000L) + 150L
+            while (!cancelToken.get()) {
+                if (pauseToken.get()) {
+                    if (!waitIfPaused(audioTrack, cancelToken, pauseToken)) break
+                    startWaitMs = SystemClock.elapsedRealtime()
+                }
+                val playedFrames = audioTrack.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+                if (playedFrames >= totalFramesWritten) break
+                if (SystemClock.elapsedRealtime() - startWaitMs >= maxWaitMs) break
+                try {
+                    Thread.sleep(20L)
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+        }
+    }
+
+    private fun releaseAudioTrack(track: AudioTrack?, cancelToken: AtomicBoolean) {
+        try {
+            if (cancelToken.get()) {
+                track?.pause()
+                track?.flush()
+            }
+            track?.stop()
+        } catch (_: Exception) {
+        }
+        try {
+            track?.release()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun cleanupPlaybackFlags(cancelToken: AtomicBoolean, pauseToken: AtomicBoolean) {
+        if (activeCancelFlag === cancelToken) {
+            activeCancelFlag = null
+        }
+        if (activePauseFlag === pauseToken) {
+            activePauseFlag = null
+        }
+        _isPaused.value = false
+        _isPlaying.value = false
     }
 
     private fun waitIfPaused(

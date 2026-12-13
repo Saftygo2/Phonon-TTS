@@ -1,7 +1,6 @@
 package com.example.phonon
 
 import kotlin.math.PI
-import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
@@ -11,13 +10,12 @@ import kotlin.math.sqrt
 /**
  * Stabilny procesor audio PCM 16-bit mono w czystym Kotlinie (WSOLA / Sonic).
  *
- * Zapewnia płynne rozciąganie czasowe ([speed]) oraz regulację głośności ([volume])
- * z zabezpieczeniem przed przesterowaniem `[-32768, 32767]`, bez cyfrowego resamplingu
- * wysokości tonu (`pitch`) powodującego zacięcia na krótkich buforach.
- *
- * Dla profilu neutralnego (`speed == 1.0f` i `volume == 1.0f`) omija WSOLA i zwraca
- * oryginalne próbki PCM bez zmian. Dla zmodyfikowanych fragmentów wykonuje pełny
- * flush pozostałych próbek oraz 5 ms liniowy fade-in i fade-out (120 próbek przy 24 kHz).
+ * Tryb „Zero-Allocation”:
+ * - Gdy `speed` mieści się w `0.99f..1.01f`, `volume` w `0.99f..1.01f`, a filtr ciepła jest nieaktywny
+ *   ([Emotion.WHISPER] / [Emotion.SADNESS] wyłączone), omija WSOLA i wszelkie alokacje tablic pośrednich,
+ *   przekazując dane bezpośrednio dalej.
+ * - W pozostałych przypadkach reużywa wstępnie zaalokowanych buforów roboczych przypisanych do bieżącego
+ *   wątku roboczego ([ThreadLocal]), eliminując tworzenie tablic `FloatArray` / `ShortArray` dla każdego segmentu.
  */
 class SonicAudioProcessor(
     val sampleRate: Int = 24000,
@@ -31,86 +29,81 @@ class SonicAudioProcessor(
     val volumeFactor: Float = volume.coerceIn(0.0f, 2.5f)
     val warmthFilterEnabled: Boolean = emotion == Emotion.WHISPER || emotion == Emotion.SADNESS
 
-    private val skipWsola: Boolean = abs(speedFactor - 1.0f) < EPSILON
-    private val skipVolume: Boolean = abs(volumeFactor - 1.0f) < 0.005f
-    private val bypassAll: Boolean = skipWsola && skipVolume && !warmthFilterEnabled
+    private val skipWsola: Boolean = speedFactor in 0.99f..1.01f
+    private val skipVolume: Boolean = volumeFactor in 0.99f..1.01f
+    val isZeroAllocationBypass: Boolean = skipWsola && skipVolume && !warmthFilterEnabled
 
     private val winSize: Int = ((sampleRate * 0.040f).toInt() and 0x7FFFFFFE).coerceIn(256, 2048)
     private val halfWin: Int = winSize / 2
     private val seekRadius: Int = (winSize / 4).coerceAtLeast(64)
     private val fadeSamples: Int = (sampleRate * 0.005f).roundToInt().coerceAtLeast(1)
 
-    private val hann = FloatArray(winSize) { i ->
-        (0.5 * (1.0 - cos(2.0 * PI * i / (winSize - 1)))).toFloat()
-    }
-    private val frameScratch = FloatArray(winSize)
-    private val overlapTail = FloatArray(halfWin)
+    // Reużywalne bufory wątku roboczego — brak alokacji na segment
+    private val scratch: ThreadScratch = THREAD_SCRATCH.get()!!
 
-    // Prealokowane bufory robocze
-    private var inBuf = FloatArray(max(winSize * 4, 8192))
     private var inLen = 0
     private var inPos = 0.0
     private var firstFrame = true
     private var lastBestStart = -1
-
-    private var wsolaOutBuf = FloatArray(max(winSize * 4, 8192))
     private var wsolaOutLen = 0
-
-    private var finalFloatBuf = FloatArray(max(winSize * 4, 8192))
     private var finalFloatLen = 0
-
     private var fadeInPos = 0
     private var totalStreamSamples = 0L
-    private val fadeTailBuf = FloatArray(fadeSamples)
     private var fadeTailLen = 0
-    private var emitScratch = FloatArray(max(winSize * 4, 8192))
-
-    private var pcmByteScratch = ByteArray(max(winSize * 8, 16384))
-    private var pcmShortScratch = ShortArray(max(winSize * 4, 8192))
-    private var pcmShortScratchToFloatBuf = FloatArray(0)
     private var prevWarmthSample = 0f
+
+    init {
+        if (!isZeroAllocationBypass) {
+            scratch.prepareFor(winSize, halfWin, fadeSamples)
+        }
+        reset()
+    }
 
     fun reset() {
         inLen = 0
         inPos = 0.0
         firstFrame = true
         lastBestStart = -1
-        overlapTail.fill(0f)
         wsolaOutLen = 0
         finalFloatLen = 0
         fadeInPos = 0
         totalStreamSamples = 0L
         fadeTailLen = 0
-        fadeTailBuf.fill(0f)
         prevWarmthSample = 0f
+        if (!isZeroAllocationBypass) {
+            scratch.overlapTail.fill(0f, 0, min(halfWin, scratch.overlapTail.size))
+            scratch.fadeTailBuf.fill(0f, 0, min(fadeSamples, scratch.fadeTailBuf.size))
+        }
     }
 
     /**
      * Przetwarza porcję próbek [FloatArray] w zakresie `[-1f, 1f]`.
+     * W trybie „Zero-Allocation” dla pełnego bufora zwraca wejściowy [chunk] bez kopiowania.
      */
     fun processFloat(chunk: FloatArray, length: Int = chunk.size): FloatArray {
         if (length <= 0) return EMPTY_FLOAT
-        if (bypassAll) {
-            return if (length == chunk.size) chunk.copyOf() else chunk.copyOf(length)
+        if (isZeroAllocationBypass) {
+            return if (length == chunk.size) chunk else chunk.copyOf(length)
         }
         processStreamingInternal(chunk, length, flush = false)
         if (finalFloatLen == 0) return EMPTY_FLOAT
         val out = FloatArray(finalFloatLen)
-        System.arraycopy(finalFloatBuf, 0, out, 0, finalFloatLen)
+        System.arraycopy(scratch.finalFloatBuf, 0, out, 0, finalFloatLen)
         return out
     }
 
     fun flushFloat(): FloatArray {
-        if (bypassAll) return EMPTY_FLOAT
+        if (isZeroAllocationBypass) return EMPTY_FLOAT
         processStreamingInternal(EMPTY_FLOAT, 0, flush = true)
         if (finalFloatLen == 0) return EMPTY_FLOAT
         val out = FloatArray(finalFloatLen)
-        System.arraycopy(finalFloatBuf, 0, out, 0, finalFloatLen)
+        System.arraycopy(scratch.finalFloatBuf, 0, out, 0, finalFloatLen)
         return out
     }
 
     /**
-     * Przetwarza próbkę [FloatArray] w trybie strumieniowym i przekazuje bajty PCM16 (little-endian, mono).
+     * Przetwarza próbkę [FloatArray] w trybie strumieniowym i przekazuje bajty PCM16 (little-endian, mono)
+     * korzystając z prealokowanego bufora [ThreadScratch.pcmByteScratch].
      */
     fun processFloatToPcm16(
         chunk: FloatArray,
@@ -118,34 +111,34 @@ class SonicAudioProcessor(
         onBytes: (bytes: ByteArray, byteCount: Int) -> Boolean,
     ): Boolean {
         if (length <= 0) return true
-        if (bypassAll) {
+        if (isZeroAllocationBypass) {
             val byteCount = encodeDirectFloatToPcm16Bytes(chunk, length)
-            return onBytes(pcmByteScratch, byteCount)
+            return onBytes(scratch.pcmByteScratch, byteCount)
         }
         processStreamingInternal(chunk, length, flush = false)
         if (finalFloatLen <= 0) return true
         val byteCount = encodeInternalFloatToPcm16Bytes(finalFloatLen)
-        return onBytes(pcmByteScratch, byteCount)
+        return onBytes(scratch.pcmByteScratch, byteCount)
     }
 
     fun flushToPcm16(
         onBytes: (bytes: ByteArray, byteCount: Int) -> Boolean,
     ): Boolean {
-        if (bypassAll) return true
+        if (isZeroAllocationBypass) return true
         processStreamingInternal(EMPTY_FLOAT, 0, flush = true)
         if (finalFloatLen <= 0) return true
         val byteCount = encodeInternalFloatToPcm16Bytes(finalFloatLen)
-        return onBytes(pcmByteScratch, byteCount)
+        return onBytes(scratch.pcmByteScratch, byteCount)
     }
 
     /**
-     * Przetwarza cały bufor [ShortArray] (PCM 16-bit mono) z jednorazowym flush
-     * i zwraca nowy [ShortArray].
+     * Przetwarza cały bufor [ShortArray] (PCM 16-bit mono) z jednorazowym flush.
+     * W trybie „Zero-Allocation” dla pełnego bufora zwraca wejściowy [samples] bez alokacji.
      */
     fun processShortBuffer(samples: ShortArray, length: Int = samples.size): ShortArray {
         if (length <= 0) return EMPTY_SHORT
-        if (bypassAll) {
-            return if (length == samples.size) samples.copyOf() else samples.copyOf(length)
+        if (isZeroAllocationBypass) {
+            return if (length == samples.size) samples else samples.copyOf(length)
         }
 
         if (skipWsola) {
@@ -171,8 +164,8 @@ class SonicAudioProcessor(
             return out
         }
 
-        ensureFloatInScratch(length)
-        val srcFloat = pcmShortScratchToFloatBuf
+        scratch.ensureFloatInScratch(length)
+        val srcFloat = scratch.pcmShortScratchToFloatBuf
         for (i in 0 until length) {
             srcFloat[i] = samples[i] / 32768f
         }
@@ -185,10 +178,11 @@ class SonicAudioProcessor(
         val applyEdgeFade = total >= fadeSamples * 2
         val fadeLen = min(fadeSamples, total)
         val vol = volumeFactor
+        val wsolaOut = scratch.wsolaOutBuf
         val out = ShortArray(total)
         var prev = 0f
         for (i in 0 until total) {
-            var v = if (skipVolume) wsolaOutBuf[i] else wsolaOutBuf[i] * vol
+            var v = if (skipVolume) wsolaOut[i] else wsolaOut[i] * vol
             if (warmthFilterEnabled) {
                 v = 0.85f * v + 0.15f * prev
                 prev = v
@@ -208,10 +202,8 @@ class SonicAudioProcessor(
 
     private fun encodeDirectFloatToPcm16Bytes(src: FloatArray, sampleCount: Int): Int {
         val neededBytes = sampleCount * 2
-        if (pcmByteScratch.size < neededBytes) {
-            pcmByteScratch = ByteArray(neededBytes)
-        }
-        val dst = pcmByteScratch
+        scratch.ensurePcmByteCapacity(neededBytes)
+        val dst = scratch.pcmByteScratch
         var j = 0
         for (i in 0 until sampleCount) {
             val s = (src[i] * 32767f).roundToInt().coerceIn(-32768, 32767)
@@ -223,11 +215,9 @@ class SonicAudioProcessor(
 
     private fun encodeInternalFloatToPcm16Bytes(sampleCount: Int): Int {
         val neededBytes = sampleCount * 2
-        if (pcmByteScratch.size < neededBytes) {
-            pcmByteScratch = ByteArray(neededBytes)
-        }
-        val dst = pcmByteScratch
-        val src = finalFloatBuf
+        scratch.ensurePcmByteCapacity(neededBytes)
+        val dst = scratch.pcmByteScratch
+        val src = scratch.finalFloatBuf
         var j = 0
         for (i in 0 until sampleCount) {
             val s = (src[i] * 32767f).roundToInt().coerceIn(-32768, 32767)
@@ -239,16 +229,16 @@ class SonicAudioProcessor(
 
     private fun processStreamingInternal(chunk: FloatArray, length: Int, flush: Boolean) {
         finalFloatLen = 0
-        if (bypassAll) {
+        if (isZeroAllocationBypass) {
             if (length > 0) {
-                ensureFinalFloatCapacity(length)
-                System.arraycopy(chunk, 0, finalFloatBuf, 0, length)
+                scratch.ensureFinalFloatCapacity(length)
+                System.arraycopy(chunk, 0, scratch.finalFloatBuf, 0, length)
                 finalFloatLen = length
             }
             return
         }
 
-        // 1. Etap WSOLA (lub bezpośrednie przekazanie przy speed == 1.0)
+        // 1. Etap WSOLA (lub bezpośrednie przekazanie przy speed w 0.99..1.01)
         val stageSrc: FloatArray
         val stageLen: Int
         if (skipWsola) {
@@ -256,26 +246,27 @@ class SonicAudioProcessor(
             stageLen = length
         } else {
             runWsola(chunk, length, flush)
-            stageSrc = wsolaOutBuf
+            stageSrc = scratch.wsolaOutBuf
             stageLen = wsolaOutLen
         }
 
         if (stageLen > 0) {
-            ensureFinalFloatCapacity(stageLen)
+            scratch.ensureFinalFloatCapacity(stageLen)
+            val finalBuf = scratch.finalFloatBuf
             if (skipVolume) {
-                System.arraycopy(stageSrc, 0, finalFloatBuf, 0, stageLen)
+                System.arraycopy(stageSrc, 0, finalBuf, 0, stageLen)
             } else {
                 val vol = volumeFactor
                 for (i in 0 until stageLen) {
-                    finalFloatBuf[i] = (stageSrc[i] * vol).coerceIn(-1f, 1f)
+                    finalBuf[i] = (stageSrc[i] * vol).coerceIn(-1f, 1f)
                 }
             }
             // Ciepły filtr dolnoprzepustowy IIR dla profilów WHISPER i SADNESS (łagodzenie sybilantów)
             if (warmthFilterEnabled) {
                 var prev = prevWarmthSample
                 for (i in 0 until stageLen) {
-                    val filtered = 0.85f * finalFloatBuf[i] + 0.15f * prev
-                    finalFloatBuf[i] = filtered
+                    val filtered = 0.85f * finalBuf[i] + 0.15f * prev
+                    finalBuf[i] = filtered
                     prev = filtered
                 }
                 prevWarmthSample = prev
@@ -283,19 +274,22 @@ class SonicAudioProcessor(
             // Liniowy fade-in na samym początku fragmentu (5 ms = 120 próbek przy 24 kHz)
             var i = 0
             while (i < stageLen && fadeInPos < fadeSamples) {
-                finalFloatBuf[i] *= (fadeInPos.toFloat() / fadeSamples)
+                finalBuf[i] *= (fadeInPos.toFloat() / fadeSamples)
                 fadeInPos++
                 i++
             }
             totalStreamSamples += stageLen
         }
 
+        val finalBuf = scratch.finalFloatBuf
+        val fadeTailBuf = scratch.fadeTailBuf
+
         // 2. Utrzymuj bufor ogonowy o długości fadeSamples (5 ms), aby wykonać czysty fade-out na flush
         if (!flush) {
             val combined = fadeTailLen + stageLen
             if (combined <= fadeSamples) {
                 if (stageLen > 0) {
-                    System.arraycopy(finalFloatBuf, 0, fadeTailBuf, fadeTailLen, stageLen)
+                    System.arraycopy(finalBuf, 0, fadeTailBuf, fadeTailLen, stageLen)
                     fadeTailLen += stageLen
                 }
                 finalFloatLen = 0
@@ -303,14 +297,15 @@ class SonicAudioProcessor(
             }
 
             val emitCount = combined - fadeSamples
-            ensureEmitScratchCapacity(emitCount)
+            scratch.ensureEmitScratchCapacity(emitCount)
+            val emit = scratch.emitScratch
             val fromOldTail = min(emitCount, fadeTailLen)
             if (fromOldTail > 0) {
-                System.arraycopy(fadeTailBuf, 0, emitScratch, 0, fromOldTail)
+                System.arraycopy(fadeTailBuf, 0, emit, 0, fromOldTail)
             }
             val fromNew = emitCount - fromOldTail
             if (fromNew > 0) {
-                System.arraycopy(finalFloatBuf, 0, emitScratch, fromOldTail, fromNew)
+                System.arraycopy(finalBuf, 0, emit, fromOldTail, fromNew)
             }
 
             // Odtwórz nowy bufor ogonowy dokładnie ostatnich `fadeSamples` próbek
@@ -320,12 +315,12 @@ class SonicAudioProcessor(
             }
             val remNew = stageLen - fromNew
             if (remNew > 0) {
-                System.arraycopy(finalFloatBuf, fromNew, fadeTailBuf, remOld, remNew)
+                System.arraycopy(finalBuf, fromNew, fadeTailBuf, remOld, remNew)
             }
             fadeTailLen = remOld + remNew
 
-            ensureFinalFloatCapacity(emitCount)
-            System.arraycopy(emitScratch, 0, finalFloatBuf, 0, emitCount)
+            scratch.ensureFinalFloatCapacity(emitCount)
+            System.arraycopy(emit, 0, scratch.finalFloatBuf, 0, emitCount)
             finalFloatLen = emitCount
         } else {
             val total = fadeTailLen + stageLen
@@ -333,12 +328,13 @@ class SonicAudioProcessor(
                 finalFloatLen = 0
                 return
             }
-            ensureEmitScratchCapacity(total)
+            scratch.ensureEmitScratchCapacity(total)
+            val emit = scratch.emitScratch
             if (fadeTailLen > 0) {
-                System.arraycopy(fadeTailBuf, 0, emitScratch, 0, fadeTailLen)
+                System.arraycopy(fadeTailBuf, 0, emit, 0, fadeTailLen)
             }
             if (stageLen > 0) {
-                System.arraycopy(finalFloatBuf, 0, emitScratch, fadeTailLen, stageLen)
+                System.arraycopy(finalBuf, 0, emit, fadeTailLen, stageLen)
             }
             fadeTailLen = 0
 
@@ -347,12 +343,12 @@ class SonicAudioProcessor(
                 val fadeLen = min(fadeSamples, total)
                 val startIdx = total - fadeLen
                 for (j in 0 until fadeLen) {
-                    emitScratch[startIdx + j] *= ((fadeLen - 1 - j).toFloat() / fadeLen)
+                    emit[startIdx + j] *= ((fadeLen - 1 - j).toFloat() / fadeLen)
                 }
             }
 
-            ensureFinalFloatCapacity(total)
-            System.arraycopy(emitScratch, 0, finalFloatBuf, 0, total)
+            scratch.ensureFinalFloatCapacity(total)
+            System.arraycopy(emit, 0, scratch.finalFloatBuf, 0, total)
             finalFloatLen = total
         }
     }
@@ -360,13 +356,17 @@ class SonicAudioProcessor(
     private fun runWsola(chunk: FloatArray, length: Int, flush: Boolean) {
         wsolaOutLen = 0
         if (length > 0) {
-            ensureInCapacity(inLen + length)
-            System.arraycopy(chunk, 0, inBuf, inLen, length)
+            scratch.ensureInCapacity(inLen + length)
+            System.arraycopy(chunk, 0, scratch.inBuf, inLen, length)
             inLen += length
         }
 
         val hopIn = halfWin * speedFactor.toDouble()
         val neededTail = winSize + seekRadius
+        val inBuf = scratch.inBuf
+        val frameScratch = scratch.frameScratch
+        val hann = scratch.hann
+        val overlapTail = scratch.overlapTail
 
         while (true) {
             val nominal = inPos.roundToInt()
@@ -385,16 +385,17 @@ class SonicAudioProcessor(
                 frameScratch[i] = inBuf[bestStart + i] * hann[i]
             }
 
-            ensureWsolaOutCapacity(wsolaOutLen + halfWin)
+            scratch.ensureWsolaOutCapacity(wsolaOutLen + halfWin)
+            val wsolaOut = scratch.wsolaOutBuf
             val outOffset = wsolaOutLen
             if (firstFrame) {
                 for (i in 0 until halfWin) {
-                    wsolaOutBuf[outOffset + i] = inBuf[bestStart + i]
+                    wsolaOut[outOffset + i] = inBuf[bestStart + i]
                 }
                 firstFrame = false
             } else {
                 for (i in 0 until halfWin) {
-                    wsolaOutBuf[outOffset + i] = overlapTail[i] + frameScratch[i]
+                    wsolaOut[outOffset + i] = overlapTail[i] + frameScratch[i]
                 }
             }
             for (i in 0 until halfWin) {
@@ -426,21 +427,22 @@ class SonicAudioProcessor(
             // Na flush bezstratnie dopisujemy wszystkie pozostałe próbki z bufora wejściowego (brak ucinania końcówek)
             if (firstFrame) {
                 if (inLen > 0) {
-                    ensureWsolaOutCapacity(wsolaOutLen + inLen)
-                    System.arraycopy(inBuf, 0, wsolaOutBuf, wsolaOutLen, inLen)
+                    scratch.ensureWsolaOutCapacity(wsolaOutLen + inLen)
+                    System.arraycopy(inBuf, 0, scratch.wsolaOutBuf, wsolaOutLen, inLen)
                     wsolaOutLen += inLen
                 }
             } else if (lastBestStart >= 0) {
                 val tailStart = (lastBestStart + halfWin).coerceIn(0, inLen)
                 val crossLen = min(halfWin, inLen - tailStart)
                 val extraLen = max(0, inLen - (tailStart + crossLen))
-                ensureWsolaOutCapacity(wsolaOutLen + crossLen + extraLen)
+                scratch.ensureWsolaOutCapacity(wsolaOutLen + crossLen + extraLen)
+                val wsolaOut = scratch.wsolaOutBuf
                 for (i in 0 until crossLen) {
-                    wsolaOutBuf[wsolaOutLen + i] = overlapTail[i] + inBuf[tailStart + i] * hann[i]
+                    wsolaOut[wsolaOutLen + i] = overlapTail[i] + inBuf[tailStart + i] * hann[i]
                 }
                 wsolaOutLen += crossLen
                 if (extraLen > 0) {
-                    System.arraycopy(inBuf, tailStart + crossLen, wsolaOutBuf, wsolaOutLen, extraLen)
+                    System.arraycopy(inBuf, tailStart + crossLen, wsolaOut, wsolaOutLen, extraLen)
                     wsolaOutLen += extraLen
                 }
             }
@@ -448,7 +450,7 @@ class SonicAudioProcessor(
             inPos = 0.0
             firstFrame = true
             lastBestStart = -1
-            overlapTail.fill(0f)
+            overlapTail.fill(0f, 0, min(halfWin, overlapTail.size))
         }
     }
 
@@ -458,6 +460,9 @@ class SonicAudioProcessor(
         if (searchEnd <= searchStart) {
             return nominal.coerceIn(0, max(0, inLen - winSize))
         }
+        val inBuf = scratch.inBuf
+        val overlapTail = scratch.overlapTail
+        val hann = scratch.hann
         var bestIdx = nominal.coerceIn(searchStart, searchEnd)
         var bestCorr = Float.NEGATIVE_INFINITY
         var cand = searchStart
@@ -482,40 +487,79 @@ class SonicAudioProcessor(
         return bestIdx
     }
 
-    private fun ensureFloatInScratch(needed: Int) {
-        if (pcmShortScratchToFloatBuf.size < needed) {
-            pcmShortScratchToFloatBuf = FloatArray(max(needed, pcmShortScratchToFloatBuf.size * 2))
-        }
-    }
+    private class ThreadScratch {
+        var cachedWinSize = 0
+        var hann = FloatArray(0)
+        var frameScratch = FloatArray(0)
+        var overlapTail = FloatArray(0)
+        var fadeTailBuf = FloatArray(0)
 
-    private fun ensureInCapacity(needed: Int) {
-        if (inBuf.size < needed) {
-            inBuf = inBuf.copyOf(max(needed, inBuf.size * 2))
-        }
-    }
+        var inBuf = FloatArray(8192)
+        var wsolaOutBuf = FloatArray(8192)
+        var finalFloatBuf = FloatArray(8192)
+        var emitScratch = FloatArray(8192)
+        var pcmByteScratch = ByteArray(16384)
+        var pcmShortScratchToFloatBuf = FloatArray(0)
 
-    private fun ensureWsolaOutCapacity(needed: Int) {
-        if (wsolaOutBuf.size < needed) {
-            wsolaOutBuf = wsolaOutBuf.copyOf(max(needed, wsolaOutBuf.size * 2))
+        fun prepareFor(winSize: Int, halfWin: Int, fadeSamples: Int) {
+            if (cachedWinSize != winSize) {
+                cachedWinSize = winSize
+                hann = FloatArray(winSize) { i ->
+                    (0.5 * (1.0 - cos(2.0 * PI * i / (winSize - 1)))).toFloat()
+                }
+            }
+            if (frameScratch.size < winSize) {
+                frameScratch = FloatArray(winSize)
+            }
+            if (overlapTail.size < halfWin) {
+                overlapTail = FloatArray(halfWin)
+            }
+            if (fadeTailBuf.size < fadeSamples) {
+                fadeTailBuf = FloatArray(fadeSamples)
+            }
         }
-    }
 
-    private fun ensureFinalFloatCapacity(needed: Int) {
-        if (finalFloatBuf.size < needed) {
-            finalFloatBuf = finalFloatBuf.copyOf(max(needed, finalFloatBuf.size * 2))
+        fun ensurePcmByteCapacity(neededBytes: Int) {
+            if (pcmByteScratch.size < neededBytes) {
+                pcmByteScratch = ByteArray(max(neededBytes, pcmByteScratch.size * 2))
+            }
         }
-    }
 
-    private fun ensureEmitScratchCapacity(needed: Int) {
-        if (emitScratch.size < needed) {
-            emitScratch = emitScratch.copyOf(max(needed, emitScratch.size * 2))
+        fun ensureFloatInScratch(needed: Int) {
+            if (pcmShortScratchToFloatBuf.size < needed) {
+                pcmShortScratchToFloatBuf = FloatArray(max(needed, pcmShortScratchToFloatBuf.size * 2))
+            }
+        }
+
+        fun ensureInCapacity(needed: Int) {
+            if (inBuf.size < needed) {
+                inBuf = inBuf.copyOf(max(needed, inBuf.size * 2))
+            }
+        }
+
+        fun ensureWsolaOutCapacity(needed: Int) {
+            if (wsolaOutBuf.size < needed) {
+                wsolaOutBuf = wsolaOutBuf.copyOf(max(needed, wsolaOutBuf.size * 2))
+            }
+        }
+
+        fun ensureFinalFloatCapacity(needed: Int) {
+            if (finalFloatBuf.size < needed) {
+                finalFloatBuf = finalFloatBuf.copyOf(max(needed, finalFloatBuf.size * 2))
+            }
+        }
+
+        fun ensureEmitScratchCapacity(needed: Int) {
+            if (emitScratch.size < needed) {
+                emitScratch = emitScratch.copyOf(max(needed, emitScratch.size * 2))
+            }
         }
     }
 
     companion object {
-        private const val EPSILON = 0.015f
         private val EMPTY_FLOAT = FloatArray(0)
         private val EMPTY_SHORT = ShortArray(0)
+        private val THREAD_SCRATCH = ThreadLocal.withInitial { ThreadScratch() }
 
         /**
          * Przetwarza tablicę próbek PCM 16-bit mono [ShortArray] w jednym wywołaniu.

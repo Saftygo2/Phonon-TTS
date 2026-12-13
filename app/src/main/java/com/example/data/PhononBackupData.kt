@@ -17,6 +17,8 @@ data class PhononBackupData(
     val autoProsodyEnabled: Boolean = true,
     val expressionIntensityPercent: Int = EmotionTextAnalyzer.DEFAULT_EXPRESSION_INTENSITY_PERCENT,
     val polishNormalizationEnabled: Boolean = true,
+    val smartBatterySaverEnabled: Boolean = true,
+    val lookaheadPrefetchEnabled: Boolean = true,
     val activeModelId: String = ModelCatalog.DEFAULT_MODEL_ID,
     val narratorVoice: String? = null,
     val dialogueVoice: String? = null,
@@ -36,6 +38,8 @@ data class PhononBackupData(
         appendField(sb, "autoProsodyEnabled", autoProsodyEnabled, comma = true)
         appendField(sb, "expressionIntensityPercent", expressionIntensityPercent, comma = true)
         appendField(sb, "polishNormalizationEnabled", polishNormalizationEnabled, comma = true)
+        appendField(sb, "smartBatterySaverEnabled", smartBatterySaverEnabled, comma = true)
+        appendField(sb, "lookaheadPrefetchEnabled", lookaheadPrefetchEnabled, comma = true)
         appendField(sb, "activeModelId", activeModelId, comma = true)
         if (!narratorVoice.isNullOrBlank()) {
             appendField(sb, "narratorVoice", narratorVoice, comma = true)
@@ -67,6 +71,8 @@ data class PhononBackupData(
                 autoProsodyEnabled = prefs.autoProsodyEnabled,
                 expressionIntensityPercent = prefs.expressionIntensityPercent,
                 polishNormalizationEnabled = prefs.polishNormalizationEnabled,
+                smartBatterySaverEnabled = prefs.smartBatterySaverEnabled,
+                lookaheadPrefetchEnabled = prefs.lookaheadPrefetchEnabled,
                 activeModelId = activeModel,
                 narratorVoice = prefs.activeVoiceByModel[activeModel],
                 dialogueVoice = prefs.dialogueVoiceByModel[activeModel],
@@ -152,6 +158,8 @@ data class PhononBackupData(
                     EmotionTextAnalyzer.DEFAULT_EXPRESSION_INTENSITY_PERCENT,
                 ).coerceIn(0, 150),
                 polishNormalizationEnabled = optBoolean(parsed["polishNormalizationEnabled"], true),
+                smartBatterySaverEnabled = optBoolean(parsed["smartBatterySaverEnabled"], true),
+                lookaheadPrefetchEnabled = optBoolean(parsed["lookaheadPrefetchEnabled"], true),
                 activeModelId = activeModelId,
                 narratorVoice = narratorVoice,
                 dialogueVoice = dialogueVoice,

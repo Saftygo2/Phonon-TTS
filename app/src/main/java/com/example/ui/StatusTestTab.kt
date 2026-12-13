@@ -18,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Pause
@@ -69,6 +70,7 @@ fun StatusTestTab(
     onPlayTest: () -> Unit,
     onTogglePausePlayback: () -> Unit,
     onStopPlayback: () -> Unit,
+    onExportWav: () -> Unit,
     onGoToModels: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -408,7 +410,7 @@ fun StatusTestTab(
 
                     Button(
                         onClick = if (state.isSynthesizing) onStopPlayback else onPlayTest,
-                        enabled = state.activeModel != null || state.isSynthesizing,
+                        enabled = (state.activeModel != null || state.isSynthesizing) && !state.isExportingWav,
                         colors = if (state.isSynthesizing) {
                             ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                         } else {
@@ -424,8 +426,40 @@ fun StatusTestTab(
                             imageVector = if (state.isSynthesizing) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
                             contentDescription = null,
                         )
-                        Spacer(Modifier.width(8.dp))
-                        Text(if (state.isSynthesizing) "Zatrzymaj" else "Odtwórz test")
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (state.isSynthesizing) "Zatrzymaj" else "Odtwórz test",
+                            maxLines = 1,
+                        )
+                    }
+
+                    if (!state.isSynthesizing) {
+                        OutlinedButton(
+                            onClick = onExportWav,
+                            enabled = state.activeModel != null && state.testText.isNotBlank() && !state.isExportingWav,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(50.dp)
+                                .testTag("export_wav_button"),
+                            shape = MaterialTheme.shapes.medium,
+                        ) {
+                            if (state.isExportingWav) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.AudioFile,
+                                    contentDescription = null,
+                                )
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (state.isExportingWav) "Zapisywanie…" else "Zapisz jako WAV",
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
 

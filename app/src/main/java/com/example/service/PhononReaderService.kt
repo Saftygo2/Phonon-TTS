@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
@@ -32,12 +33,16 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * Usługa pierwszoplanowa (`mediaPlayback`) odtwarzająca artykuły udostępnione z innych
  * aplikacji oraz teksty z odtwarzacza testowego także po zablokowaniu ekranu lub przejściu w tło.
+ *
+ * Zarządza blokadą `PARTIAL_WAKE_LOCK` wyłącznie podczas aktywnego czytania oraz natychmiast
+ * ją zwalnia przy pauzie, zatrzymaniu i zakończeniu odtwarzania.
  */
 class PhononReaderService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var playbackJob: Job? = null
     private var cancelToken: AtomicBoolean? = null
     private var pauseToken: AtomicBoolean? = null
+    private var wakeLock: PowerManager.WakeLock? = null
 
     private var currentSnippet: String = "Przygotowywanie syntezy mowy…"
     private var currentSegmentIndex: Int = 0
@@ -59,11 +64,13 @@ class PhononReaderService : Service() {
 
             ACTION_PAUSE -> {
                 PhononEngineManager.pauseActiveSynthesis()
+                releaseWakeLock()
                 updateNotification(isPaused = true)
                 return START_NOT_STICKY
             }
 
             ACTION_RESUME -> {
+                acquireWakeLock()
                 PhononEngineManager.resumeActiveSynthesis()
                 updateNotification(isPaused = false)
                 return START_NOT_STICKY
@@ -71,6 +78,7 @@ class PhononReaderService : Service() {
 
             ACTION_TOGGLE_PAUSE -> {
                 val nowPaused = PhononEngineManager.togglePauseActiveSynthesis()
+                if (nowPaused) releaseWakeLock() else acquireWakeLock()
                 updateNotification(isPaused = nowPaused)
                 return START_NOT_STICKY
             }
@@ -100,6 +108,24 @@ class PhononReaderService : Service() {
             }
         }
         return START_NOT_STICKY
+    }
+
+    private fun acquireWakeLock() {
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+        val lock = wakeLock ?: pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG).apply {
+            setReferenceCounted(false)
+            wakeLock = this
+        }
+        if (!lock.isHeld) {
+            runCatching { lock.acquire(WAKE_LOCK_TIMEOUT_MS) }
+        }
+    }
+
+    private fun releaseWakeLock() {
+        val lock = wakeLock ?: return
+        if (lock.isHeld) {
+            runCatching { lock.release() }
+        }
     }
 
     private fun startForegroundCompat(notification: Notification) {
@@ -137,6 +163,7 @@ class PhononReaderService : Service() {
 
         playbackJob = serviceScope.launch {
             _errorFlow.value = null
+            acquireWakeLock()
             try {
                 val settingsStore = SettingsStore(applicationContext)
                 val repository = ModelRepository(applicationContext)
@@ -144,6 +171,7 @@ class PhononReaderService : Service() {
                 val (prefs, installed) = withContext(Dispatchers.IO) {
                     settingsStore.getSnapshot() to repository.listInstalledModels()
                 }
+                PhononEngineManager.setIdleAutoUnloadEnabled(prefs.smartBatterySaverEnabled)
 
                 val targetModelId = requestedModelId ?: prefs.activeModelId
                 val model = installed.firstOrNull { it.id == targetModelId } ?: installed.firstOrNull()
@@ -182,6 +210,8 @@ class PhononReaderService : Service() {
                     expressionIntensityPercent = prefs.expressionIntensityPercent,
                     polishNormalizationEnabled = prefs.polishNormalizationEnabled,
                     customDictionary = prefs.customDictionary.associate { it.original to it.phonetic },
+                    batchNeutralSentences = prefs.smartBatterySaverEnabled,
+                    lookaheadPrefetchEnabled = prefs.lookaheadPrefetchEnabled,
                     cancelToken = nextCancel,
                     pauseToken = nextPause,
                     onSegmentStarted = { segmentText, index, total ->
@@ -196,6 +226,7 @@ class PhononReaderService : Service() {
                     _errorFlow.value = "Błąd syntezy: ${t.message ?: t}"
                 }
             } finally {
+                releaseWakeLock()
                 if (cancelToken === nextCancel) {
                     stopForegroundCompat()
                     stopSelf()
@@ -210,6 +241,7 @@ class PhononReaderService : Service() {
         PhononEngineManager.cancelActiveSynthesis()
         playbackJob?.cancel()
         playbackJob = null
+        releaseWakeLock()
         stopForegroundCompat()
         stopSelf()
     }
@@ -306,6 +338,7 @@ class PhononReaderService : Service() {
         cancelToken?.set(true)
         pauseToken?.set(false)
         PhononEngineManager.cancelActiveSynthesis()
+        releaseWakeLock()
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -325,6 +358,8 @@ class PhononReaderService : Service() {
         private const val CHANNEL_ID = "phonon_reader_playback"
         private const val NOTIFICATION_ID = 4102
         private const val INLINE_EXTRA_LIMIT = 80_000
+        private const val WAKE_LOCK_TAG = "PhononTTS:ReaderWakeLock"
+        private const val WAKE_LOCK_TIMEOUT_MS = 10L * 60L * 1000L
 
         private val _errorFlow = MutableStateFlow<String?>(null)
         val errorFlow: StateFlow<String?> = _errorFlow.asStateFlow()

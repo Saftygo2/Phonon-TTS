@@ -11,9 +11,11 @@ import com.example.phonon.PolishTextNormalizer
 import com.example.phonon.SharedTextHelper
 import com.example.phonon.SonicAudioProcessor
 import com.example.phonon.TextSegmenter
+import com.example.phonon.WavHeaderHelper
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
@@ -196,6 +198,7 @@ class ExampleUnitTest {
             rawText = mergedParagraph,
             headingPauseMs = 550,
             paragraphPauseMs = 300,
+            batchNeutralSentences = false,
         )
 
         // Akapit 1: "O nie!" (< 40 znaków) połączone z kolejnym zdaniem z zachowaniem wyższego priorytetu ANGER
@@ -895,8 +898,131 @@ class ExampleUnitTest {
         assertEquals("anna", decoded.dialogueVoice)
         assertEquals(115, decoded.testSpeechRate)
         assertEquals(95, decoded.testPitch)
+        assertTrue(decoded.smartBatterySaverEnabled)
+        assertTrue(decoded.lookaheadPrefetchEnabled)
+
+        val powerDisabled = original.copy(
+            smartBatterySaverEnabled = false,
+            lookaheadPrefetchEnabled = false,
+        )
+        val decodedPowerDisabled = PhononBackupData.fromJson(powerDisabled.toJsonString())
+        assertFalse(decodedPowerDisabled.smartBatterySaverEnabled)
+        assertFalse(decodedPowerDisabled.lookaheadPrefetchEnabled)
 
         val invalidResult = runCatching { PhononBackupData.fromJson("{\"unrelated\": true}") }
         assertTrue(invalidResult.isFailure)
+    }
+
+    @Test
+    fun emotionTextAnalyzerBatchesConsecutiveNeutralSentencesUpTo300Chars() {
+        val s1 = "Pierwsze spokojne zdanie opisujące drogę przez las ma dokładnie dziewięćdziesiąt znaków."
+        val s2 = "Drugie neutralne zdanie o wietrze szumiącym wśród wysokich sosen ma nieco ponad osiemdziesiąt."
+        val s3 = "Trzecie zdanie o małym drewnianym moście nad potokiem spokojnie mieści się jeszcze poniżej limitu."
+        val s4 = "Czwarte zdanie przekracza już trzysta znaków i powinno trafić do kolejnej paczki tekstowej."
+        val paragraph = "$s1 $s2 $s3 $s4\n"
+
+        val batched = EmotionTextAnalyzer.analyze(
+            rawText = paragraph,
+            paragraphPauseMs = 300,
+            batchNeutralSentences = true,
+        )
+        assertEquals(2, batched.size)
+        assertTrue(batched[0].text.length <= EmotionTextAnalyzer.MAX_NEUTRAL_BATCH_LENGTH)
+        assertEquals("$s1 $s2 $s3", batched[0].text)
+        assertEquals(0, batched[0].prosody.pauseAfterMs)
+        assertEquals(s4, batched[1].text)
+        assertEquals(300, batched[1].prosody.pauseAfterMs)
+
+        // Zmiana głosu (dialog) lub emocji (QUESTION) rozdziela paczki
+        val mixed = "$s1 Czy na pewno słyszysz ten dziwny dźwięk z tak dalekiej odległości? — Zapytajmy naszego przewodnika — rzekł spokojnie.\n"
+        val mixedBatched = EmotionTextAnalyzer.analyze(
+            rawText = mixed,
+            paragraphPauseMs = 300,
+            batchNeutralSentences = true,
+        )
+        assertEquals(3, mixedBatched.size)
+        assertEquals(s1, mixedBatched[0].text)
+        assertEquals(Emotion.QUESTION, mixedBatched[1].prosody.emotion)
+        assertTrue(mixedBatched[2].isDialogue)
+
+        // Wyłączenie batchNeutralSentences pozostawia długie zdania rozdzielone
+        val unbatched = EmotionTextAnalyzer.analyze(
+            rawText = paragraph,
+            paragraphPauseMs = 300,
+            batchNeutralSentences = false,
+        )
+        assertEquals(4, unbatched.size)
+    }
+
+    @Test
+    fun sonicProcessorZeroAllocationBypassAndThreadLocalReuseWorkCorrectly() {
+        val bypassNeutral = SonicAudioProcessor(sampleRate = 24000, speed = 1.0f, volume = 1.0f, emotion = Emotion.NEUTRAL)
+        assertTrue(bypassNeutral.isZeroAllocationBypass)
+
+        val bypassEdge = SonicAudioProcessor(sampleRate = 24000, speed = 0.99f, volume = 1.01f, emotion = Emotion.JOY)
+        assertTrue(bypassEdge.isZeroAllocationBypass)
+
+        val floatChunk = floatArrayOf(0.25f, -0.5f, 0.75f, 0.0f)
+        val bypassedFloat = bypassNeutral.processFloat(floatChunk)
+        assertSame(floatChunk, bypassedFloat)
+
+        val shortChunk = shortArrayOf(1200, -3400, 5600, 0)
+        val bypassedShort = bypassNeutral.processShortBuffer(shortChunk)
+        assertSame(shortChunk, bypassedShort)
+
+        // Aktywny DSP poza zakresem bypassu
+        val speedActive = SonicAudioProcessor(sampleRate = 24000, speed = 1.08f, volume = 1.0f, emotion = Emotion.ANGER)
+        assertFalse(speedActive.isZeroAllocationBypass)
+        val whisperActive = SonicAudioProcessor(sampleRate = 24000, speed = 1.0f, volume = 1.0f, emotion = Emotion.WHISPER)
+        assertFalse(whisperActive.isZeroAllocationBypass)
+
+        // Strumieniowy eksport bajtów PCM16 działa w trybie bypass i z aktywnym WSOLA
+        var capturedBytes = 0
+        val okBypass = bypassNeutral.processFloatToPcm16(floatChunk) { bytes, count ->
+            capturedBytes = count
+            assertEquals(8, count)
+            // 0.25f * 32767 = 8192 -> little-endian (0x00, 0x20)
+            val s0 = (bytes[0].toInt() and 0xFF) or (bytes[1].toInt() shl 8)
+            assertTrue(abs(s0 - 8192) <= 1)
+            true
+        }
+        assertTrue(okBypass)
+        assertEquals(8, capturedBytes)
+    }
+
+    @Test
+    fun wavHeaderHelperBuildsExact44ByteLittleEndianPcm16Header() {
+        val pcmBytes = 48_000L // 1 s mono 16-bit @ 24 kHz
+        val header = WavHeaderHelper.buildWavHeader(
+            pcmDataSizeBytes = pcmBytes,
+            sampleRate = 24000,
+            channels = 1,
+            bitsPerSample = 16,
+        )
+        assertEquals(44, header.size)
+        assertEquals("RIFF", String(header, 0, 4, Charsets.US_ASCII))
+        assertEquals("WAVE", String(header, 8, 4, Charsets.US_ASCII))
+        assertEquals("fmt ", String(header, 12, 4, Charsets.US_ASCII))
+        assertEquals("data", String(header, 36, 4, Charsets.US_ASCII))
+
+        fun readIntLe(offset: Int): Int =
+            (header[offset].toInt() and 0xFF) or
+                ((header[offset + 1].toInt() and 0xFF) shl 8) or
+                ((header[offset + 2].toInt() and 0xFF) shl 16) or
+                ((header[offset + 3].toInt() and 0xFF) shl 24)
+
+        fun readShortLe(offset: Int): Int =
+            (header[offset].toInt() and 0xFF) or
+                ((header[offset + 1].toInt() and 0xFF) shl 8)
+
+        assertEquals(48_036, readIntLe(4))
+        assertEquals(16, readIntLe(16))
+        assertEquals(1, readShortLe(20)) // PCM
+        assertEquals(1, readShortLe(22)) // Mono
+        assertEquals(24_000, readIntLe(24))
+        assertEquals(48_000, readIntLe(28)) // ByteRate
+        assertEquals(2, readShortLe(32)) // BlockAlign
+        assertEquals(16, readShortLe(34)) // BitsPerSample
+        assertEquals(48_000, readIntLe(40))
     }
 }

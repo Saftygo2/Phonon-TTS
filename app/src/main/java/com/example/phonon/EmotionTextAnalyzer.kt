@@ -35,6 +35,7 @@ object EmotionTextAnalyzer {
     const val DEFAULT_SENTENCE_PAUSE_MS = 0
     const val DEFAULT_EXPRESSION_INTENSITY_PERCENT = 100
     const val MIN_SEGMENT_LENGTH = 40
+    const val MAX_NEUTRAL_BATCH_LENGTH = 300
     const val ACTION_SENTENCE_MAX_LENGTH = 35
     const val ACTION_SCENE_SPEED = 1.05f
     const val ACTION_SCENE_PAUSE_MS = 100
@@ -180,6 +181,7 @@ object EmotionTextAnalyzer {
         paragraphPauseMs: Int = TextSegmenter.DEFAULT_PARAGRAPH_PAUSE_MS,
         autoProsodyEnabled: Boolean = true,
         expressionIntensityPercent: Int = DEFAULT_EXPRESSION_INTENSITY_PERCENT,
+        batchNeutralSentences: Boolean = true,
     ): List<AnalyzedSentence> {
         if (rawText.isBlank()) return emptyList()
 
@@ -317,6 +319,9 @@ object EmotionTextAnalyzer {
             if (paragraphItems.size > 1) {
                 applyDynamicActionPacing(paragraphItems, autoProsodyEnabled, intensity)
                 mergeShortSameVoiceSegments(paragraphItems)
+                if (batchNeutralSentences) {
+                    mergeNeutralSentenceBatches(paragraphItems)
+                }
             }
             for (item in paragraphItems) {
                 output += item.sentence
@@ -425,6 +430,41 @@ object EmotionTextAnalyzer {
             ),
             explicitBreakMs = second.explicitBreakMs,
         )
+    }
+
+    /**
+     * Inteligentne łączenie kolejnych neutralnych zdań w ramach tego samego akapitu
+     * (ten sam głos, identyczne tempo i parametry prosodii, brak jawnych pauz) w bloki
+     * do [MAX_NEUTRAL_BATCH_LENGTH] (300) znaków, ograniczając wybudzenia CPU i zużycie baterii.
+     */
+    private fun mergeNeutralSentenceBatches(items: MutableList<ParagraphSegment>) {
+        var i = 0
+        while (i < items.lastIndex) {
+            val first = items[i]
+            val second = items[i + 1]
+            val a = first.sentence
+            val b = second.sentence
+            val canBatch = !first.isActionPaced &&
+                !second.isActionPaced &&
+                !a.isHeading &&
+                !b.isHeading &&
+                first.explicitBreakMs == null &&
+                a.prosody.pauseAfterMs == 0 &&
+                a.prosody.emotion == Emotion.NEUTRAL &&
+                b.prosody.emotion == Emotion.NEUTRAL &&
+                a.isDialogue == b.isDialogue &&
+                kotlin.math.abs(a.prosody.speed - b.prosody.speed) < 0.001f &&
+                kotlin.math.abs(a.prosody.pitch - b.prosody.pitch) < 0.001f &&
+                kotlin.math.abs(a.prosody.volume - b.prosody.volume) < 0.001f &&
+                (a.text.length + 1 + b.text.length) <= MAX_NEUTRAL_BATCH_LENGTH
+
+            if (canBatch) {
+                items[i] = mergePair(first, second)
+                items.removeAt(i + 1)
+            } else {
+                i++
+            }
+        }
     }
 
     private fun emotionPriority(emotion: Emotion): Int = when (emotion) {

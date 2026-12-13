@@ -142,6 +142,14 @@ fun PhononApp(
         }
     }
 
+    val exportWavLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("audio/wav"),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportTestAudioToWav(uri)
+        }
+    }
+
     val openSystemTtsSettings: () -> Unit = {
         runCatching {
             context.startActivity(Intent("com.android.settings.TTS_SETTINGS"))
@@ -311,6 +319,7 @@ fun PhononApp(
                                 },
                                 onTogglePausePlayback = viewModel::togglePausePlayback,
                                 onStopPlayback = viewModel::stopPlayback,
+                                onExportWav = { exportWavLauncher.launch("phonon-tts-audio.wav") },
                                 onGoToModels = { selectedTab = 1 },
                                 modifier = Modifier.weight(1f),
                             )
@@ -334,6 +343,8 @@ fun PhononApp(
                                 onAutoProsodyEnabledChange = viewModel::updateAutoProsodyEnabled,
                                 onExpressionIntensityChange = viewModel::updateExpressionIntensityPercent,
                                 onPolishNormalizationEnabledChange = viewModel::updatePolishNormalizationEnabled,
+                                onSmartBatterySaverEnabledChange = viewModel::updateSmartBatterySaverEnabled,
+                                onLookaheadPrefetchEnabledChange = viewModel::updateLookaheadPrefetchEnabled,
                                 onCustomDictOriginalChange = viewModel::updateCustomDictOriginalInput,
                                 onCustomDictPhoneticChange = viewModel::updateCustomDictPhoneticInput,
                                 onAddCustomDictRule = viewModel::addCustomPronunciationRule,
