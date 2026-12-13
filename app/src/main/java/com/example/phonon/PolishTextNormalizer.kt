@@ -9,6 +9,7 @@ package com.example.phonon
  * 3. [DateAndNumberNormalizer] — daty DD.MM.RRRR, lata, godziny i liczby porządkowe
  * 4. [UnitAndCurrencyNormalizer] — waluty, jednostki miary i pozostałe liczebniki
  * 5. [AcronymNormalizer] — skrótowce oraz ich odmienione formy z łącznikiem/apostrofem
+ * 6. [DashAndPauseNormalizer] — myślniki dialogowe, wtrącenia i pauzy z zachowaniem dywizów
  */
 object PolishTextNormalizer {
     private val MULTI_SPACE_REGEX = Regex("[ \\t\\u00A0]+")
@@ -20,6 +21,7 @@ object PolishTextNormalizer {
         result = DateAndNumberNormalizer.normalize(result)
         result = UnitAndCurrencyNormalizer.normalize(result)
         result = AcronymNormalizer.normalize(result)
+        result = DashAndPauseNormalizer.normalize(result)
         return MULTI_SPACE_REGEX.replace(result, " ").trim()
     }
 
@@ -531,6 +533,22 @@ object PolishTextNormalizer {
             } else {
                 genitivePlural
             }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 6. Myślniki dialogowe, wtrącenia i pauzy (z zachowaniem dywizów wewnątrzwyrazowych)
+    // -------------------------------------------------------------------------
+    object DashAndPauseNormalizer {
+        private val LEADING_DIALOGUE_DASH_REGEX = Regex("""^\s*[—–-]\s*""")
+        private val SENTENCE_END_INQUIT_DASH_REGEX = Regex("""([!?.…])\s+[—–-]\s+""")
+        private val INLINE_SPACED_DASH_REGEX = Regex("""\s+[—–-]\s+""")
+
+        fun normalize(text: String): String {
+            var res = LEADING_DIALOGUE_DASH_REGEX.replace(text, "")
+            res = SENTENCE_END_INQUIT_DASH_REGEX.replace(res, "$1 ")
+            res = INLINE_SPACED_DASH_REGEX.replace(res, "... ")
+            return res
         }
     }
 }

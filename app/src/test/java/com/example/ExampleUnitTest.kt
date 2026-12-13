@@ -412,4 +412,45 @@ class ExampleUnitTest {
         assertEquals("pe-ceta", AcronymNormalizer.normalize("PC-ta"))
         assertEquals("o-en-zet", PolishTextNormalizer.normalize("ONZ"))
     }
+
+    @Test
+    fun polishNormalizerHandlesDashesEnDashesAndPreservesHyphens() {
+        // 1. Myślnik dialogowy na początku linii + 2. wtrącenie po znaku kończącym zdanie
+        assertEquals(
+            "Stój! Nie ruszaj się! krzyknął strażnik.",
+            PolishTextNormalizer.normalize("— Stój! Nie ruszaj się! — krzyknął strażnik."),
+        )
+        assertEquals(
+            "Gdzie idziesz? zapytała cicho.",
+            PolishTextNormalizer.normalize("– Gdzie idziesz? – zapytała cicho."),
+        )
+        assertEquals(
+            "Spokojnie, to tylko ja... szepnęła cicho.",
+            PolishTextNormalizer.normalize("- Spokojnie, to tylko ja... - szepnęła cicho."),
+        )
+        assertEquals(
+            "Tak właśnie było… powiedział cicho.",
+            PolishTextNormalizer.normalize("— Tak właśnie było… — powiedział cicho."),
+        )
+
+        // 3. Myślnik śródzdaniowy otoczony spacjami -> "... "
+        assertEquals(
+            "To było niezwykłe... wręcz niemożliwe.",
+            PolishTextNormalizer.normalize("To było niezwykłe — wręcz niemożliwe."),
+        )
+        assertEquals(
+            "Pierwsza myśl... a potem druga... bez pośpiechu.",
+            PolishTextNormalizer.normalize("Pierwsza myśl – a potem druga - bez pośpiechu."),
+        )
+
+        // 4. Dywizy wewnątrzwyrazowe oraz sylaby fonetyczne ze skrótowców pozostają nienaruszone
+        assertEquals(
+            "biało-czerwony sztandar u-e oraz ej-aj",
+            PolishTextNormalizer.normalize("biało-czerwony sztandar UE oraz AI"),
+        )
+        assertEquals(
+            "minus pięć stopni Celsjusza... mróz trzyma.",
+            PolishTextNormalizer.normalize("-5°C — mróz trzyma."),
+        )
+    }
 }
