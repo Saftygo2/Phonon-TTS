@@ -21,6 +21,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.PauseCircleOutline
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Refresh
@@ -35,6 +36,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -54,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.CatalogVoiceEntry
 import com.example.data.ModelCatalog
 import com.example.phonon.LanguageCatalog
+import kotlin.math.roundToInt
 
 @Composable
 fun VoicesSettingsTab(
@@ -61,6 +64,8 @@ fun VoicesSettingsTab(
     onTokenChange: (String) -> Unit,
     onSaveToken: () -> Unit,
     onClearToken: () -> Unit,
+    onHeadingPauseChange: (Int) -> Unit,
+    onParagraphPauseChange: (Int) -> Unit,
     onSelectVoice: (String) -> Unit,
     onPreviewVoice: (String) -> Unit,
     onDeleteLocalVoice: (String) -> Unit,
@@ -86,9 +91,94 @@ fun VoicesSettingsTab(
             .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // 1. Hugging Face Token & License Instructions
+        // 1. Naturalne pauzy (Tytuły i akapity)
         item {
             Spacer(Modifier.height(8.dp))
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                shape = MaterialTheme.shapes.large,
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(
+                            Icons.Rounded.PauseCircleOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Text("Naturalne pauzy", style = MaterialTheme.typography.titleMedium)
+                    }
+                    Text(
+                        "Automatyczne wykrywanie tytułów (linii bez końcowej interpunkcji) z dopisaniem kropki dla naturalnej intonacji oraz wstawianiem ciszy PCM między segmentami.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "Pauza po tytułach i nagłówkach",
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                "${state.headingPauseMs} ms",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        Slider(
+                            value = state.headingPauseMs.toFloat(),
+                            onValueChange = { raw ->
+                                val snapped = ((raw / 50f).roundToInt() * 50).coerceIn(0, 1500)
+                                onHeadingPauseChange(snapped)
+                            },
+                            valueRange = 0f..1500f,
+                            steps = 29,
+                            modifier = Modifier.testTag("heading_pause_slider"),
+                        )
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "Pauza między akapitami",
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                "${state.paragraphPauseMs} ms",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        Slider(
+                            value = state.paragraphPauseMs.toFloat(),
+                            onValueChange = { raw ->
+                                val snapped = ((raw / 50f).roundToInt() * 50).coerceIn(0, 1000)
+                                onParagraphPauseChange(snapped)
+                            },
+                            valueRange = 0f..1000f,
+                            steps = 19,
+                            modifier = Modifier.testTag("paragraph_pause_slider"),
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. Hugging Face Token & License Instructions
+        item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -120,14 +210,14 @@ fun VoicesSettingsTab(
                     }
 
                     Surface(
-                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.42f),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                         shape = MaterialTheme.shapes.medium,
                     ) {
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
                                 "Ważne przed pobieraniem modeli 40M i głosów:",
                                 style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                color = MaterialTheme.colorScheme.onSurface,
                             )
                             Text(
                                 "Modele gradium/phonon-40m-* (np. phonon-40m-pl) oraz katalog gradium/phonon-voices są repozytoriami z ograniczonym dostępem (gated). Zaloguj się na Hugging Face, zaakceptuj licencję CC BY-NC 4.0 na stronie wybranego modelu i wklej swój token dostępu (uprawnienia Read).",
@@ -203,7 +293,7 @@ fun VoicesSettingsTab(
             }
         }
 
-        // 2. Installed Local Voices for Active Model
+        // 3. Installed Local Voices for Active Model
         item {
             Text(
                 "Zainstalowane głosy (${state.activeModel?.displayName ?: "brak modelu"})",
@@ -215,7 +305,8 @@ fun VoicesSettingsTab(
         if (state.activeModel == null) {
             item {
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     shape = MaterialTheme.shapes.medium,
                 ) {
                     Text(
@@ -228,7 +319,8 @@ fun VoicesSettingsTab(
         } else if (localVoices.isEmpty()) {
             item {
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     shape = MaterialTheme.shapes.medium,
                 ) {
                     Text(
@@ -244,14 +336,10 @@ fun VoicesSettingsTab(
                 Card(
                     onClick = { onSelectVoice(voice.id) },
                     colors = CardDefaults.cardColors(
-                        containerColor = if (isActive) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
-                        } else {
-                            MaterialTheme.colorScheme.surface
-                        },
+                        containerColor = MaterialTheme.colorScheme.surface,
                     ),
                     border = BorderStroke(
-                        1.dp,
+                        if (isActive) 1.5.dp else 1.dp,
                         if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
                     ),
                     shape = MaterialTheme.shapes.medium,
@@ -314,7 +402,7 @@ fun VoicesSettingsTab(
             }
         }
 
-        // 3. Remote Voice Catalog (gradium/phonon-voices)
+        // 4. Remote Voice Catalog (gradium/phonon-voices)
         item {
             Row(
                 modifier = Modifier
@@ -372,7 +460,8 @@ fun VoicesSettingsTab(
         if (remoteVoices.isEmpty() && !state.isCatalogLoading) {
             item {
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     shape = MaterialTheme.shapes.medium,
                 ) {
                     Text(

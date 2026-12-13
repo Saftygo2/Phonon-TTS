@@ -12,6 +12,7 @@ import com.example.data.ModelRepository
 import com.example.data.SettingsStore
 import com.example.phonon.LanguageCatalog
 import com.example.phonon.PhononEngineManager
+import com.example.phonon.TextSegmenter
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -24,6 +25,9 @@ class PhononTtsService : TextToSpeechService() {
 
     @Volatile
     private var currentLanguageIso1: String? = null
+
+    @Volatile
+    private var isStopped: Boolean = false
 
     @Volatile
     private var activeCancelToken: AtomicBoolean? = null
@@ -102,11 +106,13 @@ class PhononTtsService : TextToSpeechService() {
     }
 
     override fun onStop() {
+        isStopped = true
         activeCancelToken?.set(true)
         PhononEngineManager.cancelActiveSynthesis()
     }
 
     override fun onSynthesizeText(request: SynthesisRequest, callback: SynthesisCallback) {
+        isStopped = false
         val cancelToken = AtomicBoolean(false)
         activeCancelToken = cancelToken
 
@@ -139,41 +145,54 @@ class PhononTtsService : TextToSpeechService() {
         val text = request.charSequenceText?.toString().orEmpty()
         val speechRate = request.speechRate.takeIf { it > 0 } ?: 100
         val pitch = request.pitch.takeIf { it > 0 } ?: 100
+        val sampleRate = model.sampleRate.takeIf { it > 0 } ?: PhononEngineManager.DEFAULT_SAMPLE_RATE
+
+        if (callback.start(sampleRate, AudioFormat.ENCODING_PCM_16BIT, 1) != TextToSpeech.SUCCESS) {
+            return
+        }
+
+        val segments = TextSegmenter.segment(
+            rawText = text,
+            headingPauseMs = prefs.headingPauseMs,
+            paragraphPauseMs = prefs.paragraphPauseMs,
+        )
+        if (segments.isEmpty()) {
+            callback.done()
+            return
+        }
+
+        val maxBuffer = callback.maxBufferSize.coerceAtLeast(1024)
 
         try {
-            var started = false
-            var maxBuffer = 8192
-            PhononEngineManager.synthesizeBlocking(
-                modelId = model.id,
-                modelDir = model.dir,
-                languageIso1 = langIso1,
-                voiceName = speaker,
-                text = text,
-                speechRatePercent = speechRate,
-                pitchPercent = pitch,
-                cancelToken = cancelToken,
-                onStart = { sampleRate ->
-                    started = callback.start(sampleRate, AudioFormat.ENCODING_PCM_16BIT, 1) == TextToSpeech.SUCCESS
-                    maxBuffer = callback.maxBufferSize.coerceAtLeast(1024)
-                    started
-                },
-                onPcm16 = { bytes ->
-                    if (cancelToken.get()) return@synthesizeBlocking false
-                    var offset = 0
-                    while (offset < bytes.size) {
-                        if (cancelToken.get()) return@synthesizeBlocking false
-                        val chunkLen = minOf(maxBuffer, bytes.size - offset)
-                        if (callback.audioAvailable(bytes, offset, chunkLen) != TextToSpeech.SUCCESS) {
-                            return@synthesizeBlocking false
-                        }
-                        offset += chunkLen
+            for (segment in segments) {
+                if (isStopped || cancelToken.get()) break
+
+                PhononEngineManager.synthesizeSegmentBlocking(
+                    modelId = model.id,
+                    modelDir = model.dir,
+                    languageIso1 = langIso1,
+                    voiceName = speaker,
+                    segmentText = segment.text,
+                    speechRatePercent = speechRate,
+                    pitchPercent = pitch,
+                    cancelToken = cancelToken,
+                    onPcm16 = { bytes ->
+                        !isStopped && sendBufferToCallback(callback, bytes, maxBuffer, cancelToken)
+                    },
+                )
+
+                if (isStopped || cancelToken.get()) break
+
+                if (segment.pauseAfterMs > 0) {
+                    val silenceBytes = TextSegmenter.buildSilencePcm16(sampleRate, segment.pauseAfterMs)
+                    if (silenceBytes.isNotEmpty() &&
+                        !sendBufferToCallback(callback, silenceBytes, maxBuffer, cancelToken)
+                    ) {
+                        break
                     }
-                    true
-                },
-            )
-            if (started) {
-                callback.done()
+                }
             }
+            callback.done()
         } catch (t: Throwable) {
             Log.e(TAG, "Synthesis failed", t)
             fail(callback, TextToSpeech.ERROR_SYNTHESIS)
@@ -182,6 +201,24 @@ class PhononTtsService : TextToSpeechService() {
                 activeCancelToken = null
             }
         }
+    }
+
+    private fun sendBufferToCallback(
+        callback: SynthesisCallback,
+        bytes: ByteArray,
+        maxBuffer: Int,
+        cancelToken: AtomicBoolean,
+    ): Boolean {
+        var offset = 0
+        while (offset < bytes.size) {
+            if (isStopped || cancelToken.get()) return false
+            val chunkLen = minOf(maxBuffer, bytes.size - offset)
+            if (callback.audioAvailable(bytes, offset, chunkLen) != TextToSpeech.SUCCESS) {
+                return false
+            }
+            offset += chunkLen
+        }
+        return true
     }
 
     private fun fail(callback: SynthesisCallback, errorCode: Int) {

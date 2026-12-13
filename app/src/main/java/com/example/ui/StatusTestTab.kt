@@ -79,18 +79,14 @@ fun StatusTestTab(
         // 1. System TTS Engine Status Card
         Card(
             colors = CardDefaults.cardColors(
-                containerColor = if (state.isSystemDefaultTts) {
-                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
-                } else {
-                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
-                },
+                containerColor = MaterialTheme.colorScheme.surface,
             ),
             border = BorderStroke(
                 1.dp,
                 if (state.isSystemDefaultTts) {
-                    MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f)
+                    MaterialTheme.colorScheme.secondary.copy(alpha = 0.65f)
                 } else {
-                    MaterialTheme.colorScheme.outline
+                    MaterialTheme.colorScheme.outlineVariant
                 },
             ),
             shape = MaterialTheme.shapes.large,

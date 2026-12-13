@@ -17,6 +17,7 @@ import com.example.phonon.EngineLoadState
 import com.example.phonon.LanguageCatalog
 import com.example.phonon.PhononEngineManager
 import com.example.phonon.SynthesisMetrics
+import com.example.phonon.TextSegmenter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -51,6 +52,8 @@ data class PhononUiState(
     val testText: String = "",
     val testSpeechRate: Int = 100,
     val testPitch: Int = 100,
+    val headingPauseMs: Int = TextSegmenter.DEFAULT_HEADING_PAUSE_MS,
+    val paragraphPauseMs: Int = TextSegmenter.DEFAULT_PARAGRAPH_PAUSE_MS,
     val isSynthesizing: Boolean = false,
     val previewingVoiceName: String? = null,
     val lastMetrics: SynthesisMetrics? = null,
@@ -146,6 +149,8 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
                         hasSavedToken = prefs.hfToken.isNotBlank(),
                         testSpeechRate = prefs.testSpeechRate,
                         testPitch = prefs.testPitch,
+                        headingPauseMs = prefs.headingPauseMs,
+                        paragraphPauseMs = prefs.paragraphPauseMs,
                         catalogVoices = cachedVoices,
                     )
                 }
@@ -247,6 +252,18 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
     fun updatePitch(pitch: Int) {
         _uiState.update { it.copy(testPitch = pitch) }
         viewModelScope.launch { settingsStore.setTestPitch(pitch) }
+    }
+
+    fun updateHeadingPauseMs(pauseMs: Int) {
+        val snapped = ((pauseMs + 25) / 50 * 50).coerceIn(0, 1500)
+        _uiState.update { it.copy(headingPauseMs = snapped) }
+        viewModelScope.launch { settingsStore.setHeadingPauseMs(snapped) }
+    }
+
+    fun updateParagraphPauseMs(pauseMs: Int) {
+        val snapped = ((pauseMs + 25) / 50 * 50).coerceIn(0, 1000)
+        _uiState.update { it.copy(paragraphPauseMs = snapped) }
+        viewModelScope.launch { settingsStore.setParagraphPauseMs(snapped) }
     }
 
     fun updateTokenInput(value: String) {
@@ -352,6 +369,7 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
             try {
+                val stateSnapshot = _uiState.value
                 val metrics = PhononEngineManager.playPreview(
                     modelId = model.id,
                     modelDir = model.dir,
@@ -360,6 +378,8 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
                     text = text,
                     speechRatePercent = speechRate,
                     pitchPercent = pitch,
+                    headingPauseMs = stateSnapshot.headingPauseMs,
+                    paragraphPauseMs = stateSnapshot.paragraphPauseMs,
                     cancelToken = token,
                 )
                 _uiState.update { it.copy(lastMetrics = metrics) }

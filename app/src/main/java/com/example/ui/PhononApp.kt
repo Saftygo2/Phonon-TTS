@@ -50,7 +50,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -101,23 +100,16 @@ fun PhononApp(
         }
     }
 
-    val headerGradient = Brush.verticalGradient(
-        colors = listOf(
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
-            MaterialTheme.colorScheme.background,
-        ),
-    )
-
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(headerGradient),
+            .background(MaterialTheme.colorScheme.background),
     ) {
         val useRail = maxWidth >= 680.dp
 
         Scaffold(
             contentWindowInsets = WindowInsets.safeDrawing,
-            containerColor = MaterialTheme.colorScheme.background.copy(alpha = 0f),
+            containerColor = MaterialTheme.colorScheme.background,
             topBar = {
                 CenterAlignedTopAppBar(
                     title = {
@@ -145,7 +137,7 @@ fun PhononApp(
                         }
                     },
                     colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.background.copy(alpha = 0.85f),
+                        containerColor = MaterialTheme.colorScheme.background,
                     ),
                 )
             },
@@ -285,6 +277,8 @@ fun PhononApp(
                                 onTokenChange = viewModel::updateTokenInput,
                                 onSaveToken = viewModel::saveHfToken,
                                 onClearToken = viewModel::clearHfToken,
+                                onHeadingPauseChange = viewModel::updateHeadingPauseMs,
+                                onParagraphPauseChange = viewModel::updateParagraphPauseMs,
                                 onSelectVoice = viewModel::selectVoice,
                                 onPreviewVoice = viewModel::previewVoice,
                                 onDeleteLocalVoice = viewModel::deleteLocalVoice,

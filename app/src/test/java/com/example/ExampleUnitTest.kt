@@ -2,7 +2,9 @@ package com.example
 
 import com.example.phonon.AudioDsp
 import com.example.phonon.LanguageCatalog
+import com.example.phonon.TextSegmenter
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -41,5 +43,73 @@ class ExampleUnitTest {
         val out2 = dsp.flush()
         val total = out1.size + out2.size
         assertTrue("Expected roughly half samples for 2x speechRate, got $total", total in 4500..7500)
+    }
+
+    @Test
+    fun textSegmenterDetectsHeadingsParagraphsAndTrailingNewline() {
+        val segments = TextSegmenter.segment(
+            rawText = "  Rozdział pierwszy  \r\n\r\n  Pierwsze zdanie.  \nPytanie?\nUwaga!\nDwukropek:\nŚrednik;\nWielokropek…",
+            headingPauseMs = 550,
+            paragraphPauseMs = 300,
+        )
+        assertEquals(7, segments.size)
+
+        assertEquals("Rozdział pierwszy.", segments[0].text)
+        assertTrue(segments[0].isHeading)
+        assertEquals(550, segments[0].pauseAfterMs)
+
+        assertEquals("Pierwsze zdanie.", segments[1].text)
+        assertFalse(segments[1].isHeading)
+        assertEquals(300, segments[1].pauseAfterMs)
+
+        assertEquals("Pytanie?", segments[2].text)
+        assertFalse(segments[2].isHeading)
+        assertEquals(300, segments[2].pauseAfterMs)
+
+        assertEquals("Uwaga!", segments[3].text)
+        assertFalse(segments[3].isHeading)
+        assertEquals(300, segments[3].pauseAfterMs)
+
+        assertEquals("Dwukropek:", segments[4].text)
+        assertFalse(segments[4].isHeading)
+        assertEquals(300, segments[4].pauseAfterMs)
+
+        assertEquals("Średnik;", segments[5].text)
+        assertFalse(segments[5].isHeading)
+        assertEquals(300, segments[5].pauseAfterMs)
+
+        // Ostatni segment bez końcowego '\n' ma pauzę 0
+        assertEquals("Wielokropek…", segments[6].text)
+        assertFalse(segments[6].isHeading)
+        assertEquals(0, segments[6].pauseAfterMs)
+    }
+
+    @Test
+    fun textSegmenterKeepsPauseWhenInputEndsWithNewline() {
+        val segments = TextSegmenter.segment(
+            rawText = "Tytuł sekcji\n",
+            headingPauseMs = 700,
+            paragraphPauseMs = 250,
+        )
+        assertEquals(1, segments.size)
+        assertEquals("Tytuł sekcji.", segments[0].text)
+        assertTrue(segments[0].isHeading)
+        assertEquals(700, segments[0].pauseAfterMs)
+
+        assertTrue(TextSegmenter.segment("   \n\r\n  ").isEmpty())
+    }
+
+    @Test
+    fun buildSilencePcm16ProducesEvenZeroByteArrays() {
+        val silence550 = TextSegmenter.buildSilencePcm16(sampleRate = 24000, pauseMs = 550)
+        assertEquals(26400, silence550.size)
+        assertEquals(0, silence550.size % 2)
+        assertTrue(silence550.all { it == 0.toByte() })
+
+        val oddSampleRate = TextSegmenter.buildSilencePcm16(sampleRate = 22051, pauseMs = 250)
+        assertEquals(0, oddSampleRate.size % 2)
+
+        assertEquals(0, TextSegmenter.buildSilencePcm16(sampleRate = 24000, pauseMs = 0).size)
+        assertEquals(0, TextSegmenter.buildSilencePcm16(sampleRate = 0, pauseMs = 300).size)
     }
 }

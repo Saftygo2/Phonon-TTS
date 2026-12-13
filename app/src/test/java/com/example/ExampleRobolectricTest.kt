@@ -25,9 +25,14 @@ import java.io.File
 class ExampleRobolectricTest {
 
     @Test
-    fun `read app name from context`() {
+    fun `read app name and default polish sample from context`(): Unit = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         assertEquals("Phonon TTS", context.getString(R.string.app_name))
+        val sample = context.getString(R.string.default_polish_sample)
+        assertTrue(sample.contains("\n"))
+        val prefs = SettingsStore(context).getSnapshotBlocking()
+        assertEquals(550, prefs.headingPauseMs)
+        assertEquals(300, prefs.paragraphPauseMs)
     }
 
     @Test

@@ -129,51 +129,7 @@ object PhononEngineManager {
         val result = CompletableDeferred<EngineLoadState.Ready>()
         ffiExecutor.execute {
             try {
-                if (loadedModelId == modelId && loadedModelDir == modelDir && loadedTts != null) {
-                    val meta = loadedMetadata ?: readMetadata(modelDir)
-                    val ready = EngineLoadState.Ready(
-                        modelId = modelId,
-                        modelDir = modelDir,
-                        sampleRate = meta.sampleRate,
-                        languages = meta.languages,
-                        voices = loadedTts!!.voices,
-                    )
-                    _loadState.value = ready
-                    result.complete(ready)
-                    return@execute
-                }
-
-                loadedTts?.close()
-                loadedTts = null
-                loadedModelId = null
-                loadedModelDir = null
-                loadedMetadata = null
-
-                if (!isModelComplete(modelDir)) {
-                    val msg = "Model w folderze ${modelDir.name} jest niekompletny."
-                    _loadState.value = EngineLoadState.Error(modelId, msg)
-                    result.completeExceptionally(IllegalStateException(msg))
-                    return@execute
-                }
-
-                _loadState.value = EngineLoadState.Loading(modelId)
-                Os.setenv("RAYON_NUM_THREADS", "2", false)
-                val meta = readMetadata(modelDir)
-                val initialLang = meta.languages.firstOrNull() ?: "none"
-                val tts = PhononTTS(modelDir.absolutePath, initialLang)
-                loadedTts = tts
-                loadedModelId = modelId
-                loadedModelDir = modelDir
-                loadedMetadata = meta
-
-                val ready = EngineLoadState.Ready(
-                    modelId = modelId,
-                    modelDir = modelDir,
-                    sampleRate = meta.sampleRate,
-                    languages = meta.languages,
-                    voices = tts.voices,
-                )
-                _loadState.value = ready
+                val ready = loadOnFfiThread(modelId, modelDir)
                 result.complete(ready)
             } catch (t: Throwable) {
                 Log.e(TAG, "Failed loading model $modelId", t)
@@ -188,39 +144,8 @@ object PhononEngineManager {
     /** Synchroniczna wersja wywoływana bezpośrednio przez systemowy [android.speech.tts.TextToSpeechService]. */
     fun ensureLoadedBlocking(modelId: String, modelDir: File): EngineLoadState.Ready? {
         val future = ffiExecutor.submit<EngineLoadState.Ready?> {
-            if (loadedModelId == modelId && loadedModelDir == modelDir && loadedTts != null) {
-                val meta = loadedMetadata ?: readMetadata(modelDir)
-                return@submit EngineLoadState.Ready(
-                    modelId = modelId,
-                    modelDir = modelDir,
-                    sampleRate = meta.sampleRate,
-                    languages = meta.languages,
-                    voices = loadedTts!!.voices,
-                ).also { _loadState.value = it }
-            }
-            loadedTts?.close()
-            loadedTts = null
-            loadedModelId = null
-            loadedModelDir = null
-            loadedMetadata = null
-            if (!isModelComplete(modelDir)) return@submit null
-
-            _loadState.value = EngineLoadState.Loading(modelId)
             try {
-                Os.setenv("RAYON_NUM_THREADS", "2", false)
-                val meta = readMetadata(modelDir)
-                val tts = PhononTTS(modelDir.absolutePath, meta.languages.firstOrNull() ?: "none")
-                loadedTts = tts
-                loadedModelId = modelId
-                loadedModelDir = modelDir
-                loadedMetadata = meta
-                EngineLoadState.Ready(
-                    modelId = modelId,
-                    modelDir = modelDir,
-                    sampleRate = meta.sampleRate,
-                    languages = meta.languages,
-                    voices = tts.voices,
-                ).also { _loadState.value = it }
+                loadOnFfiThread(modelId, modelDir)
             } catch (t: Throwable) {
                 Log.e(TAG, "ensureLoadedBlocking failed", t)
                 _loadState.value = EngineLoadState.Error(modelId, t.message ?: t.toString())
@@ -228,6 +153,49 @@ object PhononEngineManager {
             }
         }
         return future.get()
+    }
+
+    private fun loadOnFfiThread(modelId: String, modelDir: File): EngineLoadState.Ready {
+        if (loadedModelId == modelId && loadedModelDir == modelDir && loadedTts != null) {
+            val meta = loadedMetadata ?: readMetadata(modelDir)
+            return EngineLoadState.Ready(
+                modelId = modelId,
+                modelDir = modelDir,
+                sampleRate = meta.sampleRate,
+                languages = meta.languages,
+                voices = loadedTts!!.voices,
+            ).also { _loadState.value = it }
+        }
+
+        loadedTts?.close()
+        loadedTts = null
+        loadedModelId = null
+        loadedModelDir = null
+        loadedMetadata = null
+
+        if (!isModelComplete(modelDir)) {
+            val msg = "Model w folderze ${modelDir.name} jest niekompletny."
+            _loadState.value = EngineLoadState.Error(modelId, msg)
+            throw IllegalStateException(msg)
+        }
+
+        _loadState.value = EngineLoadState.Loading(modelId)
+        Os.setenv("RAYON_NUM_THREADS", "2", false)
+        val meta = readMetadata(modelDir)
+        val initialLang = meta.languages.firstOrNull() ?: "none"
+        val tts = PhononTTS(modelDir.absolutePath, initialLang)
+        loadedTts = tts
+        loadedModelId = modelId
+        loadedModelDir = modelDir
+        loadedMetadata = meta
+
+        return EngineLoadState.Ready(
+            modelId = modelId,
+            modelDir = modelDir,
+            sampleRate = meta.sampleRate,
+            languages = meta.languages,
+            voices = tts.voices,
+        ).also { _loadState.value = it }
     }
 
     suspend fun registerVoiceIfLoaded(modelId: String, voiceName: String, voiceFile: File) {
@@ -274,47 +242,25 @@ object PhononEngineManager {
     }
 
     /**
-     * Syntetyzuje strumieniowo na wątku FFI, przekazując przetworzone próbki PCM16
-     * (po ewentualnym uwzględnieniu [speechRatePercent] i [pitchPercent]) do [onPcm16].
+     * Syntetyzuje pojedynczy segment tekstu na jednowątkowym executorze FFI,
+     * przekazując przetworzone próbki PCM16 do [onPcm16].
      */
-    fun synthesizeBlocking(
+    fun synthesizeSegmentBlocking(
         modelId: String,
         modelDir: File,
         languageIso1: String,
         voiceName: String?,
-        text: String,
+        segmentText: String,
         speechRatePercent: Int,
         pitchPercent: Int,
         cancelToken: AtomicBoolean,
-        onStart: (sampleRate: Int) -> Boolean,
         onPcm16: (ByteArray) -> Boolean,
     ): SynthesisMetrics {
         activeCancelFlag = cancelToken
         val future = ffiExecutor.submit<SynthesisMetrics> {
-            val ready = if (loadedModelId == modelId && loadedModelDir == modelDir && loadedTts != null) {
-                val meta = loadedMetadata ?: readMetadata(modelDir)
-                EngineLoadState.Ready(modelId, modelDir, meta.sampleRate, meta.languages, loadedTts!!.voices)
-            } else {
-                loadedTts?.close()
-                loadedTts = null
-                Os.setenv("RAYON_NUM_THREADS", "2", false)
-                val meta = readMetadata(modelDir)
-                val tts = PhononTTS(modelDir.absolutePath, languageIso1)
-                loadedTts = tts
-                loadedModelId = modelId
-                loadedModelDir = modelDir
-                loadedMetadata = meta
-                EngineLoadState.Ready(modelId, modelDir, meta.sampleRate, meta.languages, tts.voices)
-            }
-
+            val ready = loadOnFfiThread(modelId, modelDir)
             val tts = loadedTts ?: throw IllegalStateException("Brak załadowanego modelu")
-            _loadState.value = ready
-
-            if (!onStart(ready.sampleRate)) {
-                return@submit SynthesisMetrics(0.0, 0.0, 0.0, 0.0, ready.sampleRate)
-            }
-
-            if (text.isBlank()) {
+            if (segmentText.isBlank() || cancelToken.get()) {
                 return@submit SynthesisMetrics(0.0, 0.0, 0.0, 0.0, ready.sampleRate)
             }
 
@@ -330,7 +276,7 @@ object PhononEngineManager {
 
             val dsp = AudioDsp(speechRatePercent, pitchPercent)
             var deliveredSamples = 0L
-            val result = tts.speak(text) { rawPcm ->
+            val result = tts.speak(segmentText) { rawPcm ->
                 if (cancelToken.get()) return@speak false
                 val processed = dsp.process(rawPcm)
                 if (processed.isNotEmpty()) {
@@ -373,7 +319,8 @@ object PhononEngineManager {
     }
 
     /**
-     * Syntetyzuje i odtwarza tekst bezpośrednio przez [AudioTrack] na potrzeby podglądu w aplikacji.
+     * Syntetyzuje i odtwarza tekst podzielony na segmenty (z dopisaniem kropki do nagłówków
+     * i wstrzyknięciem buforów ciszy PCM) bezpośrednio przez [AudioTrack] dla podglądu w aplikacji.
      */
     suspend fun playPreview(
         modelId: String,
@@ -383,44 +330,25 @@ object PhononEngineManager {
         text: String,
         speechRatePercent: Int = 100,
         pitchPercent: Int = 100,
+        headingPauseMs: Int = TextSegmenter.DEFAULT_HEADING_PAUSE_MS,
+        paragraphPauseMs: Int = TextSegmenter.DEFAULT_PARAGRAPH_PAUSE_MS,
         cancelToken: AtomicBoolean,
     ): SynthesisMetrics {
+        activeCancelFlag = cancelToken
         val deferred = CompletableDeferred<SynthesisMetrics>()
         var track: AudioTrack? = null
         ffiExecutor.execute {
             try {
-                if (loadedModelId != modelId || loadedModelDir != modelDir || loadedTts == null) {
-                    loadedTts?.close()
-                    loadedTts = null
-                    loadedModelId = null
-                    loadedModelDir = null
-                    loadedMetadata = null
-                    if (!isModelComplete(modelDir)) {
-                        throw IllegalStateException("Model jest niekompletny.")
-                    }
-                    _loadState.value = EngineLoadState.Loading(modelId)
-                    Os.setenv("RAYON_NUM_THREADS", "2", false)
-                    val meta = readMetadata(modelDir)
-                    val tts = PhononTTS(modelDir.absolutePath, languageIso1)
-                    loadedTts = tts
-                    loadedModelId = modelId
-                    loadedModelDir = modelDir
-                    loadedMetadata = meta
-                    _loadState.value = EngineLoadState.Ready(
-                        modelId, modelDir, meta.sampleRate, meta.languages, tts.voices,
-                    )
-                }
-
+                val ready = loadOnFfiThread(modelId, modelDir)
                 val tts = loadedTts!!
-                val meta = loadedMetadata!!
-                val sampleRate = meta.sampleRate
+                val sampleRate = ready.sampleRate
+                val segments = TextSegmenter.segment(text, headingPauseMs, paragraphPauseMs)
 
                 tts.setLanguage(languageIso1)
-                val availableVoices = tts.voices
                 val resolvedVoice = when {
-                    !voiceName.isNullOrBlank() && voiceName in availableVoices -> voiceName
-                    "default" in availableVoices -> "default"
-                    else -> availableVoices.firstOrNull()
+                    !voiceName.isNullOrBlank() && voiceName in ready.voices -> voiceName
+                    "default" in ready.voices -> "default"
+                    else -> ready.voices.firstOrNull()
                 }
                 if (resolvedVoice != null) {
                     tts.setVoice(resolvedVoice)
@@ -452,36 +380,60 @@ object PhononEngineManager {
 
                 track?.play()
 
-                val dsp = AudioDsp(speechRatePercent, pitchPercent)
-                var deliveredSamples = 0L
-                val result = tts.speak(text) { rawPcm ->
-                    if (cancelToken.get()) return@speak false
-                    val processed = dsp.process(rawPcm)
-                    if (processed.isNotEmpty()) {
-                        deliveredSamples += processed.size
-                        val bytes = AudioDsp.floatToPcm16(processed)
-                        val written = track?.write(bytes, 0, bytes.size, AudioTrack.WRITE_BLOCKING) ?: -1
-                        if (written < 0) return@speak false
-                    }
-                    !cancelToken.get()
-                }
+                var firstTtfaMs: Double? = null
+                var totalSynthMs = 0.0
+                var speechSamples = 0L
+                var silenceSamples = 0L
 
-                if (!cancelToken.get()) {
+                for (segment in segments) {
+                    if (cancelToken.get()) break
+
+                    val dsp = AudioDsp(speechRatePercent, pitchPercent)
+                    val result = tts.speak(segment.text) { rawPcm ->
+                        if (cancelToken.get()) return@speak false
+                        val processed = dsp.process(rawPcm)
+                        if (processed.isNotEmpty()) {
+                            speechSamples += processed.size
+                            val bytes = AudioDsp.floatToPcm16(processed)
+                            val written = writeAllToTrack(track, bytes, cancelToken)
+                            if (!written) return@speak false
+                        }
+                        !cancelToken.get()
+                    }
+
+                    if (firstTtfaMs == null && result.ttfaMs > 0.0) {
+                        firstTtfaMs = result.ttfaMs
+                    }
+                    totalSynthMs += result.totalMs
+
+                    if (cancelToken.get()) break
+
                     val tail = dsp.flush()
                     if (tail.isNotEmpty()) {
-                        deliveredSamples += tail.size
+                        speechSamples += tail.size
                         val bytes = AudioDsp.floatToPcm16(tail)
-                        track?.write(bytes, 0, bytes.size, AudioTrack.WRITE_BLOCKING)
+                        if (!writeAllToTrack(track, bytes, cancelToken)) break
+                    }
+
+                    if (cancelToken.get()) break
+
+                    if (segment.pauseAfterMs > 0) {
+                        val silenceBytes = TextSegmenter.buildSilencePcm16(sampleRate, segment.pauseAfterMs)
+                        if (silenceBytes.isNotEmpty()) {
+                            silenceSamples += silenceBytes.size / 2
+                            if (!writeAllToTrack(track, silenceBytes, cancelToken)) break
+                        }
                     }
                 }
 
-                val audioMs = (deliveredSamples.toDouble() / sampleRate) * 1000.0
-                val rtf = if (audioMs > 0.0) result.totalMs / audioMs else 0.0
+                val speechAudioMs = (speechSamples.toDouble() / sampleRate) * 1000.0
+                val totalAudioMs = ((speechSamples + silenceSamples).toDouble() / sampleRate) * 1000.0
+                val rtf = if (speechAudioMs > 0.0) totalSynthMs / speechAudioMs else 0.0
                 deferred.complete(
                     SynthesisMetrics(
-                        ttfaMs = result.ttfaMs,
-                        totalMs = result.totalMs,
-                        audioDurationMs = audioMs,
+                        ttfaMs = firstTtfaMs ?: 0.0,
+                        totalMs = totalSynthMs,
+                        audioDurationMs = totalAudioMs,
                         rtf = rtf,
                         sampleRate = sampleRate,
                     ),
@@ -489,6 +441,9 @@ object PhononEngineManager {
             } catch (t: Throwable) {
                 deferred.completeExceptionally(t)
             } finally {
+                if (activeCancelFlag === cancelToken) {
+                    activeCancelFlag = null
+                }
                 try {
                     track?.pause()
                     track?.flush()
@@ -502,5 +457,23 @@ object PhononEngineManager {
             }
         }
         return deferred.await()
+    }
+
+    private fun writeAllToTrack(
+        track: AudioTrack?,
+        bytes: ByteArray,
+        cancelToken: AtomicBoolean,
+    ): Boolean {
+        val t = track ?: return false
+        var offset = 0
+        val chunkLimit = 16384
+        while (offset < bytes.size) {
+            if (cancelToken.get()) return false
+            val len = minOf(chunkLimit, bytes.size - offset)
+            val written = t.write(bytes, offset, len, AudioTrack.WRITE_BLOCKING)
+            if (written < 0) return false
+            offset += written
+        }
+        return true
     }
 }

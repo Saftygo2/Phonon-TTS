@@ -67,9 +67,9 @@ fun ModelsTab(
             // SAF Local Folder Import Card
             Card(
                 colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.4f),
+                    containerColor = MaterialTheme.colorScheme.surface,
                 ),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 shape = MaterialTheme.shapes.large,
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -212,14 +212,10 @@ private fun RemoteModelCard(
     onSelect: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    val container = if (spec.isFeatured) {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
-    } else {
-        MaterialTheme.colorScheme.surface
-    }
+    val container = MaterialTheme.colorScheme.surface
     val borderColor = when {
         isActive -> MaterialTheme.colorScheme.primary
-        spec.isFeatured -> MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+        spec.isFeatured -> MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
         else -> MaterialTheme.colorScheme.outlineVariant
     }
 

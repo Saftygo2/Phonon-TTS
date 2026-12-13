@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.phonon.TextSegmenter
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -29,6 +30,8 @@ data class AppPreferences(
     val activeVoiceByModel: Map<String, String> = emptyMap(),
     val testSpeechRate: Int = 100,
     val testPitch: Int = 100,
+    val headingPauseMs: Int = TextSegmenter.DEFAULT_HEADING_PAUSE_MS,
+    val paragraphPauseMs: Int = TextSegmenter.DEFAULT_PARAGRAPH_PAUSE_MS,
     val cachedVoicesJsonl: String = "",
 )
 
@@ -46,6 +49,8 @@ class SettingsStore(private val context: Context) {
         val ACTIVE_VOICES_JSON = stringPreferencesKey("active_voices_json")
         val TEST_SPEECH_RATE = intPreferencesKey("test_speech_rate")
         val TEST_PITCH = intPreferencesKey("test_pitch")
+        val HEADING_PAUSE_MS = intPreferencesKey("heading_pause_ms")
+        val PARAGRAPH_PAUSE_MS = intPreferencesKey("paragraph_pause_ms")
         val CACHED_VOICES_JSONL = stringPreferencesKey("cached_voices_jsonl")
     }
 
@@ -56,6 +61,8 @@ class SettingsStore(private val context: Context) {
             activeVoiceByModel = parseVoicesMap(prefs[Keys.ACTIVE_VOICES_JSON]),
             testSpeechRate = (prefs[Keys.TEST_SPEECH_RATE] ?: 100).coerceIn(50, 250),
             testPitch = (prefs[Keys.TEST_PITCH] ?: 100).coerceIn(50, 200),
+            headingPauseMs = (prefs[Keys.HEADING_PAUSE_MS] ?: TextSegmenter.DEFAULT_HEADING_PAUSE_MS).coerceIn(0, 1500),
+            paragraphPauseMs = (prefs[Keys.PARAGRAPH_PAUSE_MS] ?: TextSegmenter.DEFAULT_PARAGRAPH_PAUSE_MS).coerceIn(0, 1000),
             cachedVoicesJsonl = prefs[Keys.CACHED_VOICES_JSONL].orEmpty(),
         )
     }
@@ -98,6 +105,18 @@ class SettingsStore(private val context: Context) {
     suspend fun setTestPitch(pitch: Int) {
         context.phononDataStore.edit { prefs ->
             prefs[Keys.TEST_PITCH] = pitch.coerceIn(50, 200)
+        }
+    }
+
+    suspend fun setHeadingPauseMs(pauseMs: Int) {
+        context.phononDataStore.edit { prefs ->
+            prefs[Keys.HEADING_PAUSE_MS] = pauseMs.coerceIn(0, 1500)
+        }
+    }
+
+    suspend fun setParagraphPauseMs(pauseMs: Int) {
+        context.phononDataStore.edit { prefs ->
+            prefs[Keys.PARAGRAPH_PAUSE_MS] = pauseMs.coerceIn(0, 1000)
         }
     }
 
