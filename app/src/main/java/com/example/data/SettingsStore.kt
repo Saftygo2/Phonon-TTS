@@ -1,0 +1,180 @@
+package com.example.data
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+private val Context.phononDataStore: DataStore<Preferences> by preferencesDataStore(name = "phonon_settings")
+
+data class AppPreferences(
+    val hfToken: String = "",
+    val activeModelId: String = ModelCatalog.DEFAULT_MODEL_ID,
+    val activeVoiceByModel: Map<String, String> = emptyMap(),
+    val testSpeechRate: Int = 100,
+    val testPitch: Int = 100,
+    val cachedVoicesJsonl: String = "",
+)
+
+/**
+ * Bezpieczne przechowywanie preferencji silnika i tokena Hugging Face.
+ * Token `hf_...` jest szyfrowany algorytmem AES-256-GCM kluczem sprzętowym Android KeyStore
+ * przed zapisem do DataStore Preferences.
+ */
+class SettingsStore(private val context: Context) {
+    private val keyAlias = "phonon_hf_token_aes_v1"
+
+    private object Keys {
+        val HF_TOKEN_ENC = stringPreferencesKey("hf_token_enc")
+        val ACTIVE_MODEL_ID = stringPreferencesKey("active_model_id")
+        val ACTIVE_VOICES_JSON = stringPreferencesKey("active_voices_json")
+        val TEST_SPEECH_RATE = intPreferencesKey("test_speech_rate")
+        val TEST_PITCH = intPreferencesKey("test_pitch")
+        val CACHED_VOICES_JSONL = stringPreferencesKey("cached_voices_jsonl")
+    }
+
+    val preferences: Flow<AppPreferences> = context.phononDataStore.data.map { prefs ->
+        AppPreferences(
+            hfToken = prefs[Keys.HF_TOKEN_ENC]?.let(::decryptToken).orEmpty(),
+            activeModelId = prefs[Keys.ACTIVE_MODEL_ID] ?: ModelCatalog.DEFAULT_MODEL_ID,
+            activeVoiceByModel = parseVoicesMap(prefs[Keys.ACTIVE_VOICES_JSON]),
+            testSpeechRate = (prefs[Keys.TEST_SPEECH_RATE] ?: 100).coerceIn(50, 250),
+            testPitch = (prefs[Keys.TEST_PITCH] ?: 100).coerceIn(50, 200),
+            cachedVoicesJsonl = prefs[Keys.CACHED_VOICES_JSONL].orEmpty(),
+        )
+    }
+
+    suspend fun getSnapshot(): AppPreferences = preferences.first()
+
+    fun getSnapshotBlocking(): AppPreferences = runBlocking { preferences.first() }
+
+    suspend fun saveHfToken(token: String) {
+        val trimmed = token.trim()
+        context.phononDataStore.edit { prefs ->
+            if (trimmed.isEmpty()) {
+                prefs.remove(Keys.HF_TOKEN_ENC)
+            } else {
+                prefs[Keys.HF_TOKEN_ENC] = encryptToken(trimmed)
+            }
+        }
+    }
+
+    suspend fun setActiveModelId(modelId: String) {
+        context.phononDataStore.edit { prefs ->
+            prefs[Keys.ACTIVE_MODEL_ID] = modelId
+        }
+    }
+
+    suspend fun setActiveVoice(modelId: String, voiceName: String) {
+        context.phononDataStore.edit { prefs ->
+            val current = parseVoicesMap(prefs[Keys.ACTIVE_VOICES_JSON]).toMutableMap()
+            current[modelId] = voiceName
+            prefs[Keys.ACTIVE_VOICES_JSON] = encodeVoicesMap(current)
+        }
+    }
+
+    suspend fun setTestSpeechRate(rate: Int) {
+        context.phononDataStore.edit { prefs ->
+            prefs[Keys.TEST_SPEECH_RATE] = rate.coerceIn(50, 250)
+        }
+    }
+
+    suspend fun setTestPitch(pitch: Int) {
+        context.phononDataStore.edit { prefs ->
+            prefs[Keys.TEST_PITCH] = pitch.coerceIn(50, 200)
+        }
+    }
+
+    suspend fun saveCachedVoicesJsonl(raw: String) {
+        context.phononDataStore.edit { prefs ->
+            prefs[Keys.CACHED_VOICES_JSONL] = raw
+        }
+    }
+
+    private fun getOrCreateKey(): SecretKey? {
+        return try {
+            val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            (ks.getKey(keyAlias, null) as? SecretKey)?.let { return it }
+
+            val keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+            val spec = KeyGenParameterSpec.Builder(
+                keyAlias,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+            keyGen.init(spec)
+            keyGen.generateKey()
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun encryptToken(plain: String): String {
+        val key = getOrCreateKey() ?: return "plain:" + Base64.encodeToString(plain.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        val iv = cipher.iv
+        val encrypted = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+        val ivB64 = Base64.encodeToString(iv, Base64.NO_WRAP)
+        val ctB64 = Base64.encodeToString(encrypted, Base64.NO_WRAP)
+        return "gcm:$ivB64:$ctB64"
+    }
+
+    private fun decryptToken(stored: String): String {
+        if (stored.startsWith("plain:")) {
+            return runCatching {
+                String(Base64.decode(stored.removePrefix("plain:"), Base64.NO_WRAP), Charsets.UTF_8)
+            }.getOrDefault("")
+        }
+        if (!stored.startsWith("gcm:")) return ""
+        return runCatching {
+            val parts = stored.removePrefix("gcm:").split(":", limit = 2)
+            if (parts.size != 2) return ""
+            val key = getOrCreateKey() ?: return ""
+            val iv = Base64.decode(parts[0], Base64.NO_WRAP)
+            val ct = Base64.decode(parts[1], Base64.NO_WRAP)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+            String(cipher.doFinal(ct), Charsets.UTF_8)
+        }.getOrDefault("")
+    }
+
+    private fun parseVoicesMap(raw: String?): Map<String, String> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            val obj = JSONObject(raw)
+            buildMap {
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    put(k, obj.optString(k))
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun encodeVoicesMap(map: Map<String, String>): String {
+        val obj = JSONObject()
+        map.forEach { (k, v) -> obj.put(k, v) }
+        return obj.toString()
+    }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Phonon TTS",
+  "description": "Systemowy silnik zamiany tekstu na mowę Androida (TextToSpeechService) oparty na modelu Gradium Phonon TTS z obsługą 15 języków, w tym języka polskiego.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

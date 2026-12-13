@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">Phonon TTS</string>
+    <string name="service_label">Phonon TTS</string>
+    <string name="settings_title">Ustawienia Phonon TTS</string>
+    <string name="default_polish_sample">Zażółć gęślą jaźń! W Szczebrzeszynie chrząszcz brzmi w trzcinie, a silnik Phonon TTS płynnie czyta po polsku.</string>
+    <string name="tab_status_test">Status i Test</string>
+    <string name="tab_models">Modele</string>
+    <string name="tab_voices_settings">Głosy i Ustawienia</string>
+    <string name="system_tts_open">Otwórz ustawienia TTS systemu</string>
+    <string name="play_test">Odtwórz test</string>
+    <string name="stop_test">Zatrzymaj</string>
+    <string name="import_local_folder">Importuj z folderu lokalnego (SAF)</string>
+</resources>
