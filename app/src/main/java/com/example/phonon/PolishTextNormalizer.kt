@@ -226,6 +226,8 @@ object PolishTextNormalizer {
             """(?<!\p{L})(tysięcy|tysiąca|milionów|miliona|miliardów|miliarda)\s+zł\.?(?!\p{L})""",
             RegexOption.IGNORE_CASE,
         )
+        private val P_N_E_REGEX = Regex("""(?<!\p{L})p\.\s*n\.\s*e\.?(?!\p{L})""", RegexOption.IGNORE_CASE)
+        private val N_E_REGEX = Regex("""(?<!\p{L})n\.\s*e\.?(?!\p{L})""", RegexOption.IGNORE_CASE)
 
         // Skróty z obowiązkową kropką (dopasowanie niezależne od wielkości liter)
         private val DOTTED_ABBREVIATIONS: List<Pair<Regex, String>> = listOf(
@@ -303,7 +305,23 @@ object PolishTextNormalizer {
             res = SCALED_ZLOTY_REGEX.replace(res) { match ->
                 "${match.groupValues[1]} złotych"
             }
+            res = P_N_E_REGEX.replace(res) { match ->
+                val hasEndDot = match.value.endsWith(".") && isAtSentenceEnd(res, match.range.last + 1)
+                if (hasEndDot) "przed naszą erą." else "przed naszą erą"
+            }
+            res = N_E_REGEX.replace(res) { match ->
+                val hasEndDot = match.value.endsWith(".") && isAtSentenceEnd(res, match.range.last + 1)
+                if (hasEndDot) "naszej ery." else "naszej ery"
+            }
             return res
+        }
+
+        private fun isAtSentenceEnd(fullText: String, nextIndex: Int): Boolean {
+            var idx = nextIndex
+            while (idx < fullText.length && fullText[idx].isWhitespace()) idx++
+            if (idx >= fullText.length) return false
+            val next = fullText[idx]
+            return next.isUpperCase() || next in charArrayOf('—', '–', '„', '"')
         }
 
         private fun preserveLeadingCapital(original: String, replacement: String): String {
@@ -493,6 +511,20 @@ object PolishTextNormalizer {
     // 3. Daty, lata, godziny i liczebniki porządkowe
     // -------------------------------------------------------------------------
     object DateAndNumberNormalizer {
+        // Lata historyczne z "r. p.n.e." lub "r. n.e." po przyimkach miejscownika i dopełniacza
+        private val ERA_YEAR_WITH_PREP_REGEX = Regex(
+            """(?<![\p{L}\d])(w|we|po|przy|o|od|do|z|ze|około|ok\.|podczas|przed|za)\s+([1-9][0-9]{0,3})\s*r\.\s*(p\.?\s*n\.?\s*e\.?|n\.?\s*e\.?)(?!\p{L})""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        // Samodzielne lata historyczne z "r. p.n.e." lub "r. n.e." bez przyimka (mianownik -> "rok")
+        private val ERA_YEAR_BARE_REGEX = Regex(
+            """(?<![\p{L}\d])([1-9][0-9]{0,3})\s*r\.\s*(p\.?\s*n\.?\s*e\.?|n\.?\s*e\.?)(?!\p{L})""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        private val ERA_LOCATIVE_PREPS = setOf("w", "we", "po", "przy", "o")
+
         // DD.MM.RRRR (opcjonalnie " r." lub " roku")
         private val DATE_REGEX = Regex(
             """(?<!\d)(0?[1-9]|[12]\d|3[01])\.(0?[1-9]|1[0-2])\.(\d{4})(?:\s*(?:r\.|roku))?(?!\p{L})""",
@@ -529,7 +561,44 @@ object PolishTextNormalizer {
         )
 
         fun normalize(text: String): String {
-            var res = DATE_REGEX.replace(text) { match ->
+            var res = ERA_YEAR_WITH_PREP_REGEX.replace(text) { match ->
+                val rawPrep = match.groupValues[1]
+                val year = match.groupValues[2].toIntOrNull() ?: return@replace match.value
+                val eraRaw = match.groupValues[3]
+                val prepLower = rawPrep.lowercase()
+                val prepOut = if (prepLower == "ok.") {
+                    if (rawPrep.firstOrNull()?.isUpperCase() == true) "Około" else "około"
+                } else {
+                    rawPrep
+                }
+                val yearWord = if (prepLower in ERA_LOCATIVE_PREPS) {
+                    PolishNumberWords.yearOrdinalLocative(year)
+                } else {
+                    PolishNumberWords.yearOrdinalGenitive(year)
+                }
+                val eraWord = expandEraToken(eraRaw)
+                val phrase = "$prepOut $yearWord roku $eraWord"
+                if (eraRaw.endsWith(".") && isAtSentenceEnd(text, match.range.last + 1)) {
+                    "$phrase."
+                } else {
+                    phrase
+                }
+            }
+
+            res = ERA_YEAR_BARE_REGEX.replace(res) { match ->
+                val year = match.groupValues[1].toIntOrNull() ?: return@replace match.value
+                val eraRaw = match.groupValues[2]
+                val yearWord = PolishNumberWords.yearOrdinalNominative(year)
+                val eraWord = expandEraToken(eraRaw)
+                val phrase = "$yearWord rok $eraWord"
+                if (eraRaw.endsWith(".") && isAtSentenceEnd(res, match.range.last + 1)) {
+                    "$phrase."
+                } else {
+                    phrase
+                }
+            }
+
+            res = DATE_REGEX.replace(res) { match ->
                 val day = match.groupValues[1].toIntOrNull() ?: return@replace match.value
                 val month = match.groupValues[2].toIntOrNull() ?: return@replace match.value
                 val year = match.groupValues[3].toIntOrNull() ?: return@replace match.value
@@ -620,6 +689,9 @@ object PolishTextNormalizer {
 
             return res
         }
+
+        private fun expandEraToken(rawEra: String): String =
+            if (rawEra.lowercase().startsWith("p")) "przed naszą erą" else "naszej ery"
 
         private fun isAtSentenceEnd(fullText: String, nextIndex: Int): Boolean {
             var idx = nextIndex
@@ -1510,6 +1582,7 @@ internal object PolishNumberWords {
     fun ordinalUpTo999MasculineLocative(n: Int): String = ordinalUpTo999(n, GenderCase.MASC_LOC)
     fun ordinalUpTo999FeminineOblique(n: Int): String = ordinalUpTo999(n, GenderCase.FEM_OBL)
 
+    fun yearOrdinalNominative(year: Int): String = yearOrdinal(year, GenderCase.MASC_NOM)
     fun yearOrdinalGenitive(year: Int): String = yearOrdinal(year, GenderCase.MASC_GEN)
     fun yearOrdinalLocative(year: Int): String = yearOrdinal(year, GenderCase.MASC_LOC)
 

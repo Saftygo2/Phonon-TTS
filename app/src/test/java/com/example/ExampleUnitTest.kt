@@ -756,4 +756,79 @@ class ExampleUnitTest {
             assertEquals(0.toShort(), out[2])
         }
     }
+
+    @Test
+    fun polishNormalizerHandlesHistoricalEraYearsAndCenturies() {
+        // 1. Miejscownik po przyimkach (w, we, po, przy, o) -> "roku"
+        assertEquals(
+            "w czterdziestym czwartym roku przed naszą erą",
+            PolishTextNormalizer.normalize("w 44 r. p.n.e."),
+        )
+        assertEquals(
+            "w dziewięćset sześćdziesiątym szóstym roku naszej ery",
+            PolishTextNormalizer.normalize("w 966 r. n.e."),
+        )
+        assertEquals(
+            "w czterdziestym czwartym roku przed naszą erą",
+            PolishTextNormalizer.normalize("w 44 r. p. n. e."),
+        )
+
+        // 2. Dopełniacz po przyimkach (od, do, z, ze, około, ok., podczas, przed, za) -> "roku"
+        assertEquals(
+            "od siedemset pięćdziesiątego trzeciego roku przed naszą erą",
+            PolishTextNormalizer.normalize("od 753 r. p.n.e."),
+        )
+        assertEquals(
+            "około siedemset pięćdziesiątego trzeciego roku przed naszą erą",
+            PolishTextNormalizer.normalize("ok. 753 r. p.n.e."),
+        )
+        assertEquals(
+            "do trzysta trzynastego roku naszej ery",
+            PolishTextNormalizer.normalize("do 313 r. n.e."),
+        )
+
+        // 3. Samodzielne lata bez przyimka (mianownik -> "rok")
+        assertEquals(
+            "czterdziesty czwarty rok przed naszą erą",
+            PolishTextNormalizer.normalize("44 r. p.n.e."),
+        )
+        assertEquals(
+            "trzysta trzynasty rok naszej ery",
+            PolishTextNormalizer.normalize("313 r. n.e."),
+        )
+        assertEquals(
+            "setny rok przed naszą erą",
+            PolishTextNormalizer.normalize("100 r. p. n. e."),
+        )
+
+        // 4. Samodzielne skróty p.n.e. / n.e. po wiekach rzymskich (ze spacjami i bez)
+        assertEquals(
+            "w piątym wieku przed naszą erą",
+            PolishTextNormalizer.normalize("w V w. p.n.e."),
+        )
+        assertEquals(
+            "w pierwszym wieku naszej ery",
+            PolishTextNormalizer.normalize("w I w. n.e."),
+        )
+        assertEquals(
+            "w piątym wieku przed naszą erą i w pierwszym wieku naszej ery",
+            PolishTextNormalizer.normalize("w V w. p. n. e. i w I w. n. e."),
+        )
+    }
+
+    @Test
+    fun acronymNormalizerCoversAgencyMediaAndHardwareEnglishPronunciations() {
+        assertEquals(
+            "ef-bi-aj, si-aj-ej, en-es-ej, nasa, bi-bi-si, si-en-en, ejcz-bi-oł, en-bi-ej, en-ejcz-el, ju-ef-si",
+            AcronymNormalizer.normalize("FBI, CIA, NSA, NASA, BBC, CNN, HBO, NBA, NHL, UFC"),
+        )
+        assertEquals(
+            "si-pi-ju, dżi-pi-ju, es-es-di, ejcz-di-di, es-kju-el, ejcz-ti-em-el, si-es-es, aj-o-es, aj-o-es",
+            AcronymNormalizer.normalize("CPU, GPU, SSD, HDD, SQL, HTML, CSS, IOS, iOS"),
+        )
+        assertEquals(
+            "System aj-o-es oraz Epl aj-o-esa",
+            PolishTextNormalizer.normalize("System iOS oraz Apple iOS-a"),
+        )
+    }
 }
