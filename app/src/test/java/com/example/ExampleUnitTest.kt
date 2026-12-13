@@ -453,4 +453,37 @@ class ExampleUnitTest {
             PolishTextNormalizer.normalize("-5°C — mróz trzyma."),
         )
     }
+
+    @Test
+    fun polishNormalizerConvertsContextualOrdinalsAcrossGendersAndHundreds() {
+        // Przykłady bazowe ze specyfikacji (3 rodzaje gramatyczne)
+        assertEquals("dziewięćdziesiąte drugie urodziny", PolishTextNormalizer.normalize("92 urodziny"))
+        assertEquals("osiemdziesiąta rocznica", PolishTextNormalizer.normalize("80 rocznica"))
+        assertEquals("trzecie miejsce", PolishTextNormalizer.normalize("3 miejsce"))
+        assertEquals("osiemnaste piętro", PolishTextNormalizer.normalize("18 piętro"))
+        assertEquals("drugi raz", PolishTextNormalizer.normalize("2 raz"))
+
+        // Zapis z kropką po liczbie oraz formy biernika/miejscownika
+        assertEquals("piętnaście... piąty odcinek", PolishTextNormalizer.normalize("15 — 5. odcinek"))
+        assertEquals("osiemdziesiątą rocznicę", PolishTextNormalizer.normalize("80 rocznicę"))
+        assertEquals("trzecią edycję", PolishTextNormalizer.normalize("3 edycję"))
+        assertEquals("na drugą część", PolishTextNormalizer.normalize("na 2 część"))
+        assertEquals("na osiemnastym piętrze", PolishTextNormalizer.normalize("na 18 piętrze"))
+        assertEquals("w drugiej klasie", PolishTextNormalizer.normalize("w 2 klasie"))
+
+        // Pełne setki oraz liczby złożone 101-999 (odmiana wyłącznie dziesiątek i jedności)
+        assertEquals("setna rocznica", PolishTextNormalizer.normalize("100 rocznica"))
+        assertEquals("dwusetna rocznica", PolishTextNormalizer.normalize("200 rocznica"))
+        assertEquals("trzysetny raz", PolishTextNormalizer.normalize("300. raz"))
+        assertEquals("sto dwudziesty piąty odcinek", PolishTextNormalizer.normalize("125 odcinek"))
+        assertEquals("dwieście piętnaste miejsce", PolishTextNormalizer.normalize("215 miejsce"))
+        assertEquals("siedemset osiemdziesiąta dziewiąta strona", PolishTextNormalizer.normalize("789 strona"))
+
+        // Brak kolizji z pełnymi datami i liczbą mnogą liczebników głównych
+        assertEquals(
+            "dwunastego maja dwa tysiące dwudziestego szóstego roku",
+            PolishTextNormalizer.normalize("12.05.2026"),
+        )
+        assertEquals("pięć minut trzy razy sto lat", PolishTextNormalizer.normalize("5 minut 3 razy 100 lat"))
+    }
 }

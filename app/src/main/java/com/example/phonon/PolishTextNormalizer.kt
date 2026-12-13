@@ -7,9 +7,10 @@ package com.example.phonon
  * 1. [AbbreviationExpander] — skróty redakcyjne, tytuły i liczebniki skrócone
  * 2. [RomanNumeralNormalizer] — liczby rzymskie I–XXX w kontekście gramatycznym
  * 3. [DateAndNumberNormalizer] — daty DD.MM.RRRR, lata, godziny i liczby porządkowe
- * 4. [UnitAndCurrencyNormalizer] — waluty, jednostki miary i pozostałe liczebniki
- * 5. [AcronymNormalizer] — skrótowce oraz ich odmienione formy z łącznikiem/apostrofem
- * 6. [DashAndPauseNormalizer] — myślniki dialogowe, wtrącenia i pauzy z zachowaniem dywizów
+ * 4. [OrdinalNumberNormalizer] — liczebniki porządkowe 1–999 w kontekście rzeczowników
+ * 5. [UnitAndCurrencyNormalizer] — waluty, jednostki miary i pozostałe liczebniki
+ * 6. [AcronymNormalizer] — skrótowce oraz ich odmienione formy z łącznikiem/apostrofem
+ * 7. [DashAndPauseNormalizer] — myślniki dialogowe, wtrącenia i pauzy z zachowaniem dywizów
  */
 object PolishTextNormalizer {
     private val MULTI_SPACE_REGEX = Regex("[ \\t\\u00A0]+")
@@ -19,6 +20,7 @@ object PolishTextNormalizer {
         var result = AbbreviationExpander.normalize(text)
         result = RomanNumeralNormalizer.normalize(result)
         result = DateAndNumberNormalizer.normalize(result)
+        result = OrdinalNumberNormalizer.normalize(result)
         result = UnitAndCurrencyNormalizer.normalize(result)
         result = AcronymNormalizer.normalize(result)
         result = DashAndPauseNormalizer.normalize(result)
@@ -385,6 +387,121 @@ object PolishTextNormalizer {
     }
 
     // -------------------------------------------------------------------------
+    // 4. Liczebniki porządkowe (1–999) w kontekście rzeczowników
+    // -------------------------------------------------------------------------
+    object OrdinalNumberNormalizer {
+        enum class OrdinalGender {
+            MASCULINE,
+            FEMININE,
+            FEMININE_ACCUSATIVE,
+            NEUTER_OR_PLURAL,
+            MASC_NEUTER_LOCATIVE,
+            FEMININE_OBLIQUE,
+        }
+
+        private val ORDINAL_NOUN_REGEX = Regex(
+            """(?<![\p{L}\d.])(?:(na|przez|za)\s+)?([1-9][0-9]{0,2})\.?\s+([\p{L}]+)(?!\p{L})""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        private val MASCULINE_NOUNS = setOf(
+            "raz", "dzień", "rok", "wiek", "miesiąc", "tydzień", "odcinek", "sezon",
+            "rozdział", "tom", "punkt", "etap", "stopień", "poziom", "numer", "bieg",
+            "mecz", "gol", "set", "krąg", "rząd", "przystanek", "kilometr", "metr",
+        )
+
+        private val FEMININE_NOUNS = setOf(
+            "rocznica", "edycja", "część", "strona", "minuta", "sekunda", "godzina",
+            "klasa", "liga", "seria", "runda", "tura", "połowa", "ćwiartka", "ulica",
+            "aleja", "linia", "strefa", "kategoria", "pozycja", "nagroda", "lokata",
+            "zmiana", "próba", "szansa", "gwiazdka",
+        )
+
+        private val FEMININE_ACCUSATIVE_NOUNS = setOf(
+            "rocznicę", "edycję", "minutę", "sekundę", "godzinę", "klasę", "ligę",
+            "serię", "rundę", "turę", "połowę", "ćwiartkę", "ulicę", "aleję", "linię",
+            "strefę", "kategorię", "pozycję", "nagrodę", "lokatę", "zmianę", "próbę",
+            "szansę", "gwiazdkę",
+        )
+
+        private val NEUTER_OR_PLURAL_NOUNS = setOf(
+            "urodziny", "imieniny", "miejsce", "piętro", "okrążenie", "zadanie",
+            "pytanie", "zdanie", "wydanie", "spotkanie", "podejście", "stulecie",
+            "tysiąclecie", "półrocze", "ćwierćwiecze", "województwo", "mistrzostwa",
+            "igrzyska", "święto", "dziecko", "okno", "drzwi",
+        )
+
+        private val MASC_NEUTER_LOCATIVE_NOUNS = setOf(
+            "dniu", "roku", "wieku", "miesiącu", "tygodniu", "odcinku", "sezonie",
+            "rozdziale", "tomie", "punkcie", "etapie", "stopniu", "poziomie",
+            "numerze", "biegu", "meczu", "secie", "kręgu", "rzędzie", "przystanku",
+            "miejscu", "piętrze", "okrążeniu", "zadaniu", "pytaniu", "zdaniu",
+            "wydaniu", "spotkaniu", "podejściu", "stuleciu", "tysiącleciu",
+            "półroczu", "ćwierćwieczu", "województwie", "święcie", "oknie",
+        )
+
+        private val FEMININE_OBLIQUE_NOUNS = setOf(
+            "rocznicy", "minucie", "sekundzie", "godzinie", "klasie", "lidze",
+            "rundzie", "turze", "połowie", "ćwiartce", "strefie", "nagrodzie",
+            "lokacie", "zmianie", "próbie", "gwiazdce", "stronie",
+        )
+
+        private val LABEL_NOUNS_BEFORE_CARDINAL: Set<String> =
+            MASCULINE_NOUNS + FEMININE_NOUNS + NEUTER_OR_PLURAL_NOUNS + setOf(
+                "tabela", "rysunek", "artykuł", "ustęp", "paragraf",
+                "dział", "załącznik", "wykres", "schemat",
+            )
+
+        fun normalize(text: String): String = ORDINAL_NOUN_REGEX.replace(text) { match ->
+            val prep = match.groupValues[1]
+            if (prep.isEmpty() && isPrecededByLabelNoun(text, match.range.first)) {
+                return@replace match.value
+            }
+            val number = match.groupValues[2].toIntOrNull() ?: return@replace match.value
+            if (number !in 1..999) return@replace match.value
+
+            val noun = match.groupValues[3]
+            val nounLower = noun.lowercase()
+            val gender = resolveGender(nounLower, prep.lowercase()) ?: return@replace match.value
+
+            val ordinalWord = when (gender) {
+                OrdinalGender.MASCULINE -> PolishNumberWords.ordinalUpTo999Masculine(number)
+                OrdinalGender.FEMININE -> PolishNumberWords.ordinalUpTo999Feminine(number)
+                OrdinalGender.FEMININE_ACCUSATIVE -> PolishNumberWords.ordinalUpTo999FeminineAccusative(number)
+                OrdinalGender.NEUTER_OR_PLURAL -> PolishNumberWords.ordinalUpTo999NeuterOrPlural(number)
+                OrdinalGender.MASC_NEUTER_LOCATIVE -> PolishNumberWords.ordinalUpTo999MasculineLocative(number)
+                OrdinalGender.FEMININE_OBLIQUE -> PolishNumberWords.ordinalUpTo999FeminineOblique(number)
+            }
+            if (prep.isNotEmpty()) "$prep $ordinalWord $noun" else "$ordinalWord $noun"
+        }
+
+        private fun isPrecededByLabelNoun(fullText: String, startIndex: Int): Boolean {
+            var end = startIndex - 1
+            while (end >= 0 && fullText[end].isWhitespace()) end--
+            if (end < 0 || !fullText[end].isLetter()) return false
+            var start = end
+            while (start > 0 && fullText[start - 1].isLetter()) start--
+            val prevWord = fullText.substring(start, end + 1).lowercase()
+            return prevWord in LABEL_NOUNS_BEFORE_CARDINAL
+        }
+
+        private fun resolveGender(nounLower: String, prepLower: String): OrdinalGender? = when (nounLower) {
+            in FEMININE_ACCUSATIVE_NOUNS -> OrdinalGender.FEMININE_ACCUSATIVE
+            "część" -> if (prepLower in setOf("na", "przez", "za")) {
+                OrdinalGender.FEMININE_ACCUSATIVE
+            } else {
+                OrdinalGender.FEMININE
+            }
+            in FEMININE_NOUNS -> OrdinalGender.FEMININE
+            in MASCULINE_NOUNS -> OrdinalGender.MASCULINE
+            in NEUTER_OR_PLURAL_NOUNS -> OrdinalGender.NEUTER_OR_PLURAL
+            in MASC_NEUTER_LOCATIVE_NOUNS -> OrdinalGender.MASC_NEUTER_LOCATIVE
+            in FEMININE_OBLIQUE_NOUNS -> OrdinalGender.FEMININE_OBLIQUE
+            else -> null
+        }
+    }
+
+    // -------------------------------------------------------------------------
     // 4. Waluty, jednostki miary, symbole po liczbach i pozostałe liczebniki
     // -------------------------------------------------------------------------
     object UnitAndCurrencyNormalizer {
@@ -640,8 +757,13 @@ internal object PolishNumberWords {
         return if (mod10 in 2..4 && mod100 !in 12..14) paucal else plural
     }
 
+    private val HUNDRED_ORDINAL_STEMS = arrayOf(
+        "", "setn", "dwusetn", "trzysetn", "czterysetn",
+        "pięćsetn", "sześćsetn", "siedemsetn", "osiemsetn", "dziewięćsetn",
+    )
+
     private enum class GenderCase {
-        MASC_NOM, MASC_GEN, MASC_LOC, FEM_NOM, FEM_OBL
+        MASC_NOM, MASC_GEN, MASC_LOC, FEM_NOM, FEM_ACC, FEM_OBL, NEUT_NOM
     }
 
     fun ordinalMasculineNominative(n: Int): String = ordinalUnder100(n, GenderCase.MASC_NOM)
@@ -650,8 +772,24 @@ internal object PolishNumberWords {
     fun ordinalFeminineNominative(n: Int): String = ordinalUnder100(n, GenderCase.FEM_NOM)
     fun ordinalFeminineOblique(n: Int): String = ordinalUnder100(n, GenderCase.FEM_OBL)
 
+    fun ordinalUpTo999Masculine(n: Int): String = ordinalUpTo999(n, GenderCase.MASC_NOM)
+    fun ordinalUpTo999Feminine(n: Int): String = ordinalUpTo999(n, GenderCase.FEM_NOM)
+    fun ordinalUpTo999FeminineAccusative(n: Int): String = ordinalUpTo999(n, GenderCase.FEM_ACC)
+    fun ordinalUpTo999NeuterOrPlural(n: Int): String = ordinalUpTo999(n, GenderCase.NEUT_NOM)
+    fun ordinalUpTo999MasculineLocative(n: Int): String = ordinalUpTo999(n, GenderCase.MASC_LOC)
+    fun ordinalUpTo999FeminineOblique(n: Int): String = ordinalUpTo999(n, GenderCase.FEM_OBL)
+
     fun yearOrdinalGenitive(year: Int): String = yearOrdinal(year, GenderCase.MASC_GEN)
     fun yearOrdinalLocative(year: Int): String = yearOrdinal(year, GenderCase.MASC_LOC)
+
+    private fun ordinalUpTo999(n: Int, gc: GenderCase): String {
+        if (n !in 1..999) return cardinalInt(n)
+        val h = n / 100
+        val rem = n % 100
+        if (h == 0) return ordinalUnder100(rem, gc)
+        if (rem == 0) return inflectStem(HUNDRED_ORDINAL_STEMS[h], isSoft = false, gc = gc)
+        return "${HUNDREDS[h]} ${ordinalUnder100(rem, gc)}"
+    }
 
     private fun yearOrdinal(year: Int, gc: GenderCase): String {
         if (year <= 0) return cardinalInt(year)
@@ -676,8 +814,7 @@ internal object PolishNumberWords {
 
         if (rem100 == 0) {
             // np. 1900 -> tysiąc dziewięćsetnego
-            val stem = if (hundreds == 1) "setn" else "${UNITS[hundreds]}setn"
-            parts += inflectStem(stem, isSoft = false, gc = gc)
+            parts += inflectStem(HUNDRED_ORDINAL_STEMS[hundreds], isSoft = false, gc = gc)
             return parts.joinToString(" ")
         }
 
@@ -726,13 +863,21 @@ internal object PolishNumberWords {
         }
         GenderCase.FEM_NOM -> when {
             stem == "trzec" -> "trzecia"
-            isSoft -> "${stem}a"
             else -> "${stem}a"
+        }
+        GenderCase.FEM_ACC -> when {
+            stem == "trzec" -> "trzecią"
+            else -> "${stem}ą"
         }
         GenderCase.FEM_OBL -> when {
             stem == "trzec" -> "trzeciej"
             isSoft -> "${stem}iej"
             else -> "${stem}ej"
+        }
+        GenderCase.NEUT_NOM -> when {
+            stem == "trzec" -> "trzecie"
+            isSoft -> "${stem}ie"
+            else -> "${stem}e"
         }
     }
 }

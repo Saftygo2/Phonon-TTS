@@ -5,6 +5,9 @@ import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -36,6 +39,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.Icon
@@ -47,7 +51,6 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -60,13 +63,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.CatalogVoiceEntry
 import com.example.data.ModelCatalog
 import com.example.phonon.LanguageCatalog
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun VoicesSettingsTab(
     state: PhononUiState,
@@ -360,21 +364,37 @@ fun VoicesSettingsTab(
         // 2. Hugging Face Token & License Instructions
         item {
             Card(
+                modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 shape = MaterialTheme.shapes.large,
             ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             Icon(Icons.Rounded.Key, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Text("Token Hugging Face (hf_...)", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "Token Hugging Face (hf_...)",
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                         if (state.hasSavedToken) {
+                            Spacer(Modifier.width(8.dp))
                             Surface(
                                 color = MaterialTheme.colorScheme.secondaryContainer,
                                 shape = MaterialTheme.shapes.small,
@@ -390,10 +410,16 @@ fun VoicesSettingsTab(
                     }
 
                     Surface(
+                        modifier = Modifier.fillMaxWidth(),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                         shape = MaterialTheme.shapes.medium,
                     ) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
                             Text(
                                 "Ważne przed pobieraniem modeli 40M i głosów:",
                                 style = MaterialTheme.typography.labelLarge,
@@ -404,24 +430,33 @@ fun VoicesSettingsTab(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                TextButton(
-                                    onClick = { openUrl("https://huggingface.co/${ModelCatalog.DEFAULT_MODEL_ID}") },
-                                    modifier = Modifier.testTag("open_hf_license_link"),
-                                ) {
-                                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Licencja phonon-40m-pl")
-                                }
-                                TextButton(
-                                    onClick = { openUrl("https://huggingface.co/settings/tokens") },
-                                    modifier = Modifier.testTag("open_hf_tokens_link"),
-                                ) {
-                                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Utwórz token")
-                                }
-                            }
+                        }
+                    }
+
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilledTonalButton(
+                            onClick = { openUrl("https://huggingface.co/${ModelCatalog.DEFAULT_MODEL_ID}") },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            shape = MaterialTheme.shapes.medium,
+                            modifier = Modifier.testTag("open_hf_license_link"),
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Licencja phonon-40m-pl", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        FilledTonalButton(
+                            onClick = { openUrl("https://huggingface.co/settings/tokens") },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            shape = MaterialTheme.shapes.medium,
+                            modifier = Modifier.testTag("open_hf_tokens_link"),
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Utwórz token", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
 
@@ -449,7 +484,11 @@ fun VoicesSettingsTab(
                         shape = MaterialTheme.shapes.medium,
                     )
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         Button(
                             onClick = onSaveToken,
                             modifier = Modifier
@@ -457,7 +496,7 @@ fun VoicesSettingsTab(
                                 .testTag("save_hf_token_button"),
                             shape = MaterialTheme.shapes.medium,
                         ) {
-                            Text("Zapisz token")
+                            Text("Zapisz token", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         if (state.hasSavedToken || state.hfTokenInput.isNotEmpty()) {
                             OutlinedButton(
@@ -465,7 +504,7 @@ fun VoicesSettingsTab(
                                 modifier = Modifier.testTag("clear_hf_token_button"),
                                 shape = MaterialTheme.shapes.medium,
                             ) {
-                                Text("Wyczyść")
+                                Text("Wyczyść", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
