@@ -486,4 +486,108 @@ class ExampleUnitTest {
         )
         assertEquals("pięć minut trzy razy sto lat", PolishTextNormalizer.normalize("5 minut 3 razy 100 lat"))
     }
+
+    @Test
+    fun polishNormalizerHandlesPrepositionalLocativeAndGenitiveOrdinals() {
+        // Miejscownik (w, we, na, po, przy, o) — rodzaj męski/nijaki (-ym/-im)
+        assertEquals("w dziewięćdziesiątym drugim roku", PolishTextNormalizer.normalize("w 92 roku"))
+        assertEquals(
+            "w tysiąc dziewięćset dziewięćdziesiątym piątym roku",
+            PolishTextNormalizer.normalize("w 1995 roku"),
+        )
+        assertEquals("na trzecim piętrze", PolishTextNormalizer.normalize("na 3 piętrze"))
+        assertEquals("w dwudziestym pierwszym wieku", PolishTextNormalizer.normalize("w 21 wieku"))
+        assertEquals("przy setnym spotkaniu", PolishTextNormalizer.normalize("przy 100. spotkaniu"))
+
+        // Miejscownik — rodzaj żeński (-ej)
+        assertEquals("w drugiej wojnie", PolishTextNormalizer.normalize("w 2 wojnie"))
+        assertEquals("na czwartej stronie", PolishTextNormalizer.normalize("na 4 stronie"))
+        assertEquals("o piętnastej godzinie", PolishTextNormalizer.normalize("o 15 godzinie"))
+        assertEquals("w osiemdziesiątej rocznicy", PolishTextNormalizer.normalize("w 80 rocznicy"))
+        assertEquals("na pierwszej linii", PolishTextNormalizer.normalize("na 1 linii"))
+        assertEquals("w trzeciej lidze", PolishTextNormalizer.normalize("w 3 lidze"))
+
+        // Dopełniacz (od, do, z, ze, bez, podczas, około) — rodzaj męski/nijaki (-ego) i żeński (-ej)
+        assertEquals("od pierwszego dnia", PolishTextNormalizer.normalize("od 1 dnia"))
+        assertEquals(
+            "do dwa tysiące dwudziestego szóstego roku",
+            PolishTextNormalizer.normalize("do 2026 roku"),
+        )
+        assertEquals("z trzeciego piętra", PolishTextNormalizer.normalize("z 3 piętra"))
+        assertEquals("od dwusetnego odcinka", PolishTextNormalizer.normalize("od 200 odcinka"))
+        assertEquals("od pierwszej klasy", PolishTextNormalizer.normalize("od 1 klasy"))
+        assertEquals("do dziesiątej minuty", PolishTextNormalizer.normalize("do 10 minuty"))
+        assertEquals("z drugiej strony", PolishTextNormalizer.normalize("z 2 strony"))
+    }
+
+    @Test
+    fun polishNormalizerHandlesDecimalsRangesAndNegativeNumbers() {
+        // Ułamki dziesiętne (przecinek i kropka) bez kolizji z datami DD.MM.RRRR
+        assertEquals("trzy i pięć dziesiątych", PolishTextNormalizer.normalize("3,5"))
+        assertEquals("trzy i pięć dziesiątych", PolishTextNormalizer.normalize("3.5"))
+        assertEquals("dwa i dwadzieścia pięć setnych", PolishTextNormalizer.normalize("2,25"))
+        assertEquals("zero i pięć dziesiątych", PolishTextNormalizer.normalize("0,5"))
+        assertEquals("jeden i dwie dziesiąte", PolishTextNormalizer.normalize("1,2"))
+        assertEquals("zero i jedna setna", PolishTextNormalizer.normalize("0,01"))
+        assertEquals("minus trzy i pięć dziesiątych", PolishTextNormalizer.normalize("-3,5"))
+
+        // Zakresy liczbowe (łącznik oraz półpauza)
+        assertEquals("dziesięciu do piętnastu minut", PolishTextNormalizer.normalize("10-15 minut"))
+        assertEquals(
+            "w latach tysiąc dziewięćset trzydzieści dziewięć do tysiąc dziewięćset czterdzieści pięć",
+            PolishTextNormalizer.normalize("w latach 1939–1945"),
+        )
+        assertEquals("od pięciu do dziesięciu", PolishTextNormalizer.normalize("5-10"))
+        assertEquals("dziesięciu do piętnastu kilometrów", PolishTextNormalizer.normalize("10-15 km"))
+
+        // Liczby ujemne
+        assertEquals("minus piętnaście stopni Celsjusza", PolishTextNormalizer.normalize("-15 °C"))
+        assertEquals("temperatura wynosi minus dwanaście", PolishTextNormalizer.normalize("temperatura wynosi -12"))
+    }
+
+    @Test
+    fun polishNormalizerHandlesLoanwordsWebAddressesSymbolsAndOrphans() {
+        // Słownik fonetyczny anglicyzmów i nazw własnych (bez zmiany wielkości liter wewnątrz zdania)
+        assertEquals(
+            "Gugl, Epl, Majkrosoft, Fejsbuk oraz Jutjub i Ajfon",
+            PolishTextNormalizer.normalize("Google, Apple, Microsoft, Facebook oraz YouTube i iPhone"),
+        )
+        assertEquals(
+            "Android, Łindołs, Linuks, Czat Dżi-Pi-Ti, Ołpen Ej-Aj, Klod, Dżeminaj, Haging Fejs, Git-Hab",
+            PolishTextNormalizer.normalize("Android, Windows, Linux, ChatGPT, OpenAI, Claude, Gemini, Hugging Face, GitHub"),
+        )
+        assertEquals(
+            "Blutuf i Łaj-Faj oraz striming, podkast, startap, fidbek, brifing onlajn i oflajn, dizajn, softłer, hardłer",
+            PolishTextNormalizer.normalize("Bluetooth i Wi-Fi oraz streaming, podcast, startup, feedback, briefing online i offline, design, software, hardware"),
+        )
+        assertEquals("smartfon z łaj-faj", PolishTextNormalizer.normalize("smartfon z wifi"))
+
+        // Adresy URL, e-maile i symbole specjalne
+        assertEquals(
+            "github kropka com ukośnik gradium-ai ukośnik xn-ptts",
+            PolishTextNormalizer.normalize("https://github.com/gradium-ai/xn-ptts"),
+        )
+        assertEquals(
+            "Zobacz sklep kropka pl!",
+            PolishTextNormalizer.normalize("Zobacz https://sklep.pl/produkt?id=123&ref=app!"),
+        )
+        assertEquals(
+            "kontakt małpa firma kropka com kropka pl",
+            PolishTextNormalizer.normalize("kontakt@firma.com.pl"),
+        )
+        assertEquals(
+            "A i B plus C równa się sto euro, pięćdziesiąt dolarów, dwadzieścia funtów, małpa jan, hasztag Polska, dziewięćdziesiąt stopni",
+            PolishTextNormalizer.normalize("A & B + C = 100 €, 50 $, 20 £, @jan, #Polska, 90°"),
+        )
+        assertEquals(
+            "sto metrów kwadratowych, pięćdziesiąt metrów sześciennych i dwa kilometrów kwadratowych",
+            PolishTextNormalizer.normalize("100 m², 50 m³ i 2 km²"),
+        )
+
+        // Sieroty typograficzne i wielokrotne/twarde spacje
+        assertEquals(
+            "w domu i w pracy o tym a nie u nich z nami",
+            PolishTextNormalizer.normalize("w\u00A0domu   i\t w\n pracy o\u00A0tym a\u00A0nie u\u00A0nich z\u00A0nami"),
+        )
+    }
 }
