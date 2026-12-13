@@ -19,6 +19,7 @@ data class PhononBackupData(
     val polishNormalizationEnabled: Boolean = true,
     val smartBatterySaverEnabled: Boolean = true,
     val lookaheadPrefetchEnabled: Boolean = true,
+    val skipFootnotesAndSeparators: Boolean = true,
     val activeModelId: String = ModelCatalog.DEFAULT_MODEL_ID,
     val narratorVoice: String? = null,
     val dialogueVoice: String? = null,
@@ -40,6 +41,7 @@ data class PhononBackupData(
         appendField(sb, "polishNormalizationEnabled", polishNormalizationEnabled, comma = true)
         appendField(sb, "smartBatterySaverEnabled", smartBatterySaverEnabled, comma = true)
         appendField(sb, "lookaheadPrefetchEnabled", lookaheadPrefetchEnabled, comma = true)
+        appendField(sb, "skipFootnotesAndSeparators", skipFootnotesAndSeparators, comma = true)
         appendField(sb, "activeModelId", activeModelId, comma = true)
         if (!narratorVoice.isNullOrBlank()) {
             appendField(sb, "narratorVoice", narratorVoice, comma = true)
@@ -73,6 +75,7 @@ data class PhononBackupData(
                 polishNormalizationEnabled = prefs.polishNormalizationEnabled,
                 smartBatterySaverEnabled = prefs.smartBatterySaverEnabled,
                 lookaheadPrefetchEnabled = prefs.lookaheadPrefetchEnabled,
+                skipFootnotesAndSeparators = prefs.skipFootnotesAndSeparators,
                 activeModelId = activeModel,
                 narratorVoice = prefs.activeVoiceByModel[activeModel],
                 dialogueVoice = prefs.dialogueVoiceByModel[activeModel],
@@ -160,6 +163,7 @@ data class PhononBackupData(
                 polishNormalizationEnabled = optBoolean(parsed["polishNormalizationEnabled"], true),
                 smartBatterySaverEnabled = optBoolean(parsed["smartBatterySaverEnabled"], true),
                 lookaheadPrefetchEnabled = optBoolean(parsed["lookaheadPrefetchEnabled"], true),
+                skipFootnotesAndSeparators = optBoolean(parsed["skipFootnotesAndSeparators"], true),
                 activeModelId = activeModelId,
                 narratorVoice = narratorVoice,
                 dialogueVoice = dialogueVoice,

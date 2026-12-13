@@ -18,13 +18,27 @@ package com.example.phonon
 object PolishTextNormalizer {
     private val MULTI_SPACE_REGEX = Regex("[ \\t\\u00A0\\u202F\\u2007\\u200B]+")
     private val ORPHAN_CONJUNCTION_REGEX = Regex("""(?<![\p{L}\d-])([wziaouWZIAOU])\s+(?=\S)""")
+    private val ORNAMENTAL_SEPARATOR_LINE_REGEX = Regex("""^[ \t]*(?:[-—–*=~•][ \t]*){3,}$""", RegexOption.MULTILINE)
+    private val BRACKET_NUMERIC_FOOTNOTE_REGEX = Regex("""\[[0-9]{1,3}\]""")
+    private val BRACKET_PRZYP_FOOTNOTE_REGEX = Regex("""\[przyp\.[^\]]*\]""", RegexOption.IGNORE_CASE)
+    private val TRAILING_WORD_ASTERISK_REGEX = Regex("""(?<=[\p{L}])\*+""")
+    private val QUOTE_CHARS_REGEX = Regex("""[„”«»"]""")
+    private val SPACE_BEFORE_PUNCT_CLEANUP_REGEX = Regex("""[ \t]+([.,!?;:])""")
 
     fun normalize(
         text: String,
         customDictionary: Map<String, String> = emptyMap(),
+        skipFootnotesAndSeparators: Boolean = true,
     ): String {
         if (text.isBlank()) return text
-        var result = applyCustomDictionary(text, customDictionary)
+        var result = if (skipFootnotesAndSeparators) {
+            stripFootnotesAndSeparators(text)
+        } else {
+            text
+        }
+        if (result.isBlank()) return ""
+        result = applyCustomDictionary(result, customDictionary)
+        result = UnitAndCurrencyNormalizer.normalizeUnitPrices(result)
         result = WebAndSymbolNormalizer.normalize(result)
         result = DateAndNumberNormalizer.normalize(result)
         result = RomanNumeralNormalizer.normalize(result)
@@ -39,8 +53,20 @@ object PolishTextNormalizer {
         result = LoanwordPhoneticNormalizer.normalize(result)
         result = DashAndPauseNormalizer.normalize(result)
         result = ConversationalBreathAndPunctuationNormalizer.normalize(result)
+        result = QUOTE_CHARS_REGEX.replace(result, "")
+        result = SPACE_BEFORE_PUNCT_CLEANUP_REGEX.replace(result, "$1")
         result = ORPHAN_CONJUNCTION_REGEX.replace(result, "$1 ")
         return MULTI_SPACE_REGEX.replace(result, " ").trim()
+    }
+
+    fun stripFootnotesAndSeparators(text: String): String {
+        if (text.isBlank()) return text
+        var res = ORNAMENTAL_SEPARATOR_LINE_REGEX.replace(text, "")
+        res = BRACKET_NUMERIC_FOOTNOTE_REGEX.replace(res, "")
+        res = BRACKET_PRZYP_FOOTNOTE_REGEX.replace(res, "")
+        res = TRAILING_WORD_ASTERISK_REGEX.replace(res, "")
+        res = SPACE_BEFORE_PUNCT_CLEANUP_REGEX.replace(res, "$1")
+        return MULTI_SPACE_REGEX.replace(res, " ").trim()
     }
 
     fun applyCustomDictionary(text: String, customDictionary: Map<String, String>): String {
@@ -946,6 +972,10 @@ object PolishTextNormalizer {
     // 6. Waluty, jednostki miary, ułamki dziesiętne, zakresy i liczby ujemne
     // -------------------------------------------------------------------------
     object UnitAndCurrencyNormalizer {
+        private val UNIT_PRICE_REGEX = Regex(
+            """(?<![\p{L}\d])(\d+)(?:[,.](\d{1,2}))?\s*zł\s*/\s*(kg|dag|g|ml|l|m2|m²|m3|m³|km|cm|m|szt\.?|osobę|os\.?|msc\.?|mies\.?|dzień|dobę|godz\.?|h|kWh)(?![\p{L}\d²³])""",
+            RegexOption.IGNORE_CASE,
+        )
         private val SCALED_CURRENCY_ZL_REGEX = Regex(
             """(?<!\p{L})(tysięcy|milionów|miliardów)\s+zł\.?(?!\p{L})""",
             RegexOption.IGNORE_CASE,
@@ -970,8 +1000,65 @@ object PolishTextNormalizer {
             return normalizeStandaloneNumbers(unitsDone)
         }
 
+        fun normalizeUnitPrices(text: String): String {
+            return UNIT_PRICE_REGEX.replace(text) { match ->
+                val whole = match.groupValues[1].toLongOrNull() ?: return@replace match.value
+                val rawFrac = match.groupValues[2]
+                val rawUnit = match.groupValues[3]
+
+                val wholePart = "${PolishNumberWords.cardinalLong(whole)} ${pluralize(whole, "złoty", "złote", "złotych")}"
+                val amountWords = if (rawFrac.isNotEmpty()) {
+                    val grosze = rawFrac.padEnd(2, '0').toLongOrNull() ?: 0L
+                    if (grosze > 0L) {
+                        "$wholePart ${PolishNumberWords.cardinalLong(grosze)} ${pluralize(grosze, "grosz", "grosze", "groszy")}"
+                    } else {
+                        wholePart
+                    }
+                } else {
+                    wholePart
+                }
+
+                val perUnit = when (rawUnit.lowercase().trimEnd('.')) {
+                    "kg" -> "za kilogram"
+                    "g" -> "za gram"
+                    "dag" -> "za dekagram"
+                    "l" -> "za litr"
+                    "ml" -> "za mililitr"
+                    "m2", "m²" -> "za metr kwadratowy"
+                    "m3", "m³" -> "za metr sześcienny"
+                    "km" -> "za kilometr"
+                    "m" -> "za metr"
+                    "cm" -> "za centymetr"
+                    "szt" -> "za sztukę"
+                    "os", "osobę" -> "za osobę"
+                    "msc", "mies" -> "za miesiąc"
+                    "dzień" -> "za dzień"
+                    "dobę" -> "za dobę"
+                    "godz", "h" -> "za godzinę"
+                    "kwh" -> "za kilowatogodzinę"
+                    else -> return@replace match.value
+                }
+
+                val phrase = "$amountWords $perUnit"
+                if (rawUnit.endsWith(".") && isSentenceBreakAfter(text, match.range.last + 1)) {
+                    "$phrase."
+                } else {
+                    phrase
+                }
+            }
+        }
+
+        private fun isSentenceBreakAfter(fullText: String, nextIndex: Int): Boolean {
+            var idx = nextIndex
+            while (idx < fullText.length && fullText[idx].isWhitespace()) idx++
+            if (idx >= fullText.length) return false
+            val next = fullText[idx]
+            return next.isUpperCase() || next in charArrayOf('—', '–', '„', '"')
+        }
+
         fun normalizeUnitsAndCurrencies(text: String): String {
-            var res = SCALED_CURRENCY_ZL_REGEX.replace(text) { match ->
+            var res = normalizeUnitPrices(text)
+            res = SCALED_CURRENCY_ZL_REGEX.replace(res) { match ->
                 "${match.groupValues[1]} złotych"
             }
             res = CURRENCY_ZL_REGEX.replace(res) { match ->
@@ -1350,7 +1437,7 @@ object PolishTextNormalizer {
     // -------------------------------------------------------------------------
     object DashAndPauseNormalizer {
         private val LEADING_DIALOGUE_DASH_REGEX = Regex("""^\s*[—–-]\s*""")
-        private val SENTENCE_END_INQUIT_DASH_REGEX = Regex("""([!?.…])\s+[—–-]\s+""")
+        private val SENTENCE_END_INQUIT_DASH_REGEX = Regex("""([!?.…])[”"»]?\s+[—–-]\s+""")
         private val INLINE_SPACED_DASH_REGEX = Regex("""\s+[—–-]\s+""")
 
         fun normalize(text: String): String {

@@ -8,10 +8,13 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
+import android.media.MediaMetadata
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
-import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
@@ -23,36 +26,119 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Usługa pierwszoplanowa (`mediaPlayback`) odtwarzająca artykuły udostępnione z innych
  * aplikacji oraz teksty z odtwarzacza testowego także po zablokowaniu ekranu lub przejściu w tło.
  *
- * Zarządza blokadą `PARTIAL_WAKE_LOCK` wyłącznie podczas aktywnego czytania oraz natychmiast
- * ją zwalnia przy pauzie, zatrzymaniu i zakończeniu odtwarzania.
+ * - Integruje się z systemowym [MediaSession] (sterowanie z ekranu blokady oraz przycisków
+ *   Bluetooth: Play/Pause, Poprzedni/Następny segment, Stop).
+ * - Obsługuje wyłącznik czasowy (Sleep Timer: 15/30/45/60 min) z płynnym 2-sekundowym wyciszeniem.
+ * - Zarządza blokadą `PARTIAL_WAKE_LOCK` wyłącznie podczas aktywnego czytania.
  */
 class PhononReaderService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var playbackJob: Job? = null
+    private var sleepTimerJob: Job? = null
     private var cancelToken: AtomicBoolean? = null
     private var pauseToken: AtomicBoolean? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var mediaSession: MediaSession? = null
 
     private var currentSnippet: String = "Przygotowywanie syntezy mowy…"
     private var currentSegmentIndex: Int = 0
     private var totalSegments: Int = 0
+    @Volatile
+    private var isFadingOut: Boolean = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         ensureNotificationChannel()
+        initMediaSession()
+    }
+
+    private fun initMediaSession() {
+        mediaSession = MediaSession(this, "PhononReaderSession").apply {
+            setCallback(object : MediaSession.Callback() {
+                override fun onPlay() {
+                    handleResume()
+                }
+
+                override fun onPause() {
+                    handlePause()
+                }
+
+                override fun onSkipToNext() {
+                    handleSkipNext()
+                }
+
+                override fun onSkipToPrevious() {
+                    handleSkipPrevious()
+                }
+
+                override fun onStop() {
+                    stopPlaybackAndSelf()
+                }
+            })
+            isActive = true
+        }
+        updateMediaSessionState(isPaused = false)
+    }
+
+    private fun releaseMediaSession() {
+        mediaSession?.let { session ->
+            runCatching {
+                session.setPlaybackState(
+                    PlaybackState.Builder()
+                        .setState(PlaybackState.STATE_STOPPED, 0L, 0f)
+                        .build(),
+                )
+                session.isActive = false
+                session.release()
+            }
+        }
+        mediaSession = null
+    }
+
+    private fun updateMediaSessionState(isPaused: Boolean) {
+        val session = mediaSession ?: return
+        val stateCode = if (isPaused) PlaybackState.STATE_PAUSED else PlaybackState.STATE_PLAYING
+        val playbackState = PlaybackState.Builder()
+            .setActions(
+                PlaybackState.ACTION_PLAY or
+                    PlaybackState.ACTION_PAUSE or
+                    PlaybackState.ACTION_PLAY_PAUSE or
+                    PlaybackState.ACTION_SKIP_TO_NEXT or
+                    PlaybackState.ACTION_SKIP_TO_PREVIOUS or
+                    PlaybackState.ACTION_STOP,
+            )
+            .setState(stateCode, currentSegmentIndex.toLong(), if (isPaused) 0f else 1f)
+            .build()
+        session.setPlaybackState(playbackState)
+
+        val progressLabel = if (totalSegments > 0 && currentSegmentIndex > 0) {
+            "Phonon TTS • Segment $currentSegmentIndex / $totalSegments"
+        } else {
+            "Phonon TTS"
+        }
+        val metadata = MediaMetadata.Builder()
+            .putString(MediaMetadata.METADATA_KEY_TITLE, currentSnippet.ifBlank { "Phonon TTS" })
+            .putString(MediaMetadata.METADATA_KEY_ARTIST, progressLabel)
+            .putLong(MediaMetadata.METADATA_KEY_TRACK_NUMBER, currentSegmentIndex.toLong())
+            .putLong(MediaMetadata.METADATA_KEY_NUM_TRACKS, totalSegments.toLong())
+            .build()
+        session.setMetadata(metadata)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -63,23 +149,35 @@ class PhononReaderService : Service() {
             }
 
             ACTION_PAUSE -> {
-                PhononEngineManager.pauseActiveSynthesis()
-                releaseWakeLock()
-                updateNotification(isPaused = true)
+                handlePause()
                 return START_NOT_STICKY
             }
 
             ACTION_RESUME -> {
-                acquireWakeLock()
-                PhononEngineManager.resumeActiveSynthesis()
-                updateNotification(isPaused = false)
+                handleResume()
                 return START_NOT_STICKY
             }
 
             ACTION_TOGGLE_PAUSE -> {
                 val nowPaused = PhononEngineManager.togglePauseActiveSynthesis()
                 if (nowPaused) releaseWakeLock() else acquireWakeLock()
+                updateMediaSessionState(isPaused = nowPaused)
                 updateNotification(isPaused = nowPaused)
+                return START_NOT_STICKY
+            }
+
+            ACTION_NEXT -> {
+                handleSkipNext()
+                return START_NOT_STICKY
+            }
+
+            ACTION_PREVIOUS -> {
+                handleSkipPrevious()
+                return START_NOT_STICKY
+            }
+
+            ACTION_REFRESH_SLEEP_TIMER -> {
+                restartSleepTimerLoopIfNeeded()
                 return START_NOT_STICKY
             }
 
@@ -108,6 +206,58 @@ class PhononReaderService : Service() {
             }
         }
         return START_NOT_STICKY
+    }
+
+    private fun handlePause() {
+        PhononEngineManager.pauseActiveSynthesis()
+        releaseWakeLock()
+        updateMediaSessionState(isPaused = true)
+        updateNotification(isPaused = true)
+    }
+
+    private fun handleResume() {
+        acquireWakeLock()
+        PhononEngineManager.resumeActiveSynthesis()
+        updateMediaSessionState(isPaused = false)
+        updateNotification(isPaused = false)
+    }
+
+    private fun handleSkipNext() {
+        PhononEngineManager.skipToNextSegment()
+    }
+
+    private fun handleSkipPrevious() {
+        PhononEngineManager.skipToPreviousSegment()
+    }
+
+    private fun restartSleepTimerLoopIfNeeded() {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        val targetMinutes = _sleepTimerMinutes.value ?: return
+        if (_sleepTimerRemainingSeconds.value == null) {
+            _sleepTimerRemainingSeconds.value = targetMinutes * 60
+        }
+        sleepTimerJob = serviceScope.launch {
+            while (isActive && _sleepTimerMinutes.value != null) {
+                delay(1000L)
+                if (_sleepTimerMinutes.value == null) break
+                if (!PhononEngineManager.isPlaying.value || PhononEngineManager.isPaused.value) {
+                    continue
+                }
+                val currentRem = _sleepTimerRemainingSeconds.value ?: break
+                val nextRem = (currentRem - 1).coerceAtLeast(0)
+                _sleepTimerRemainingSeconds.value = nextRem
+                if (nextRem == 0 && !isFadingOut) {
+                    isFadingOut = true
+                    PhononEngineManager.fadeOutVolume(SLEEP_TIMER_FADE_OUT_MS)
+                    _sleepTimerMinutes.value = null
+                    _sleepTimerRemainingSeconds.value = null
+                    isFadingOut = false
+                    stopPlaybackAndSelf()
+                    break
+                }
+            }
+        }
     }
 
     private fun acquireWakeLock() {
@@ -154,12 +304,15 @@ class PhononReaderService : Service() {
         val nextPause = AtomicBoolean(false)
         cancelToken = nextCancel
         pauseToken = nextPause
+        isFadingOut = false
 
         if (text.isBlank()) {
             _errorFlow.value = "Brak tekstu do przeczytania."
             stopPlaybackAndSelf()
             return
         }
+
+        restartSleepTimerLoopIfNeeded()
 
         playbackJob = serviceScope.launch {
             _errorFlow.value = null
@@ -212,13 +365,16 @@ class PhononReaderService : Service() {
                     customDictionary = prefs.customDictionary.associate { it.original to it.phonetic },
                     batchNeutralSentences = prefs.smartBatterySaverEnabled,
                     lookaheadPrefetchEnabled = prefs.lookaheadPrefetchEnabled,
+                    skipFootnotesAndSeparators = prefs.skipFootnotesAndSeparators,
                     cancelToken = nextCancel,
                     pauseToken = nextPause,
                     onSegmentStarted = { segmentText, index, total ->
                         currentSnippet = segmentText.trim().take(140)
                         currentSegmentIndex = index + 1
                         totalSegments = total
-                        updateNotification(isPaused = nextPause.get())
+                        val pausedNow = nextPause.get()
+                        updateMediaSessionState(isPaused = pausedNow)
+                        updateNotification(isPaused = pausedNow)
                     },
                 )
             } catch (t: Throwable) {
@@ -228,6 +384,8 @@ class PhononReaderService : Service() {
             } finally {
                 releaseWakeLock()
                 if (cancelToken === nextCancel) {
+                    sleepTimerJob?.cancel()
+                    sleepTimerJob = null
                     stopForegroundCompat()
                     stopSelf()
                 }
@@ -236,39 +394,35 @@ class PhononReaderService : Service() {
     }
 
     private fun stopPlaybackAndSelf() {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
         cancelToken?.set(true)
         pauseToken?.set(false)
         PhononEngineManager.cancelActiveSynthesis()
         playbackJob?.cancel()
         playbackJob = null
         releaseWakeLock()
+        releaseMediaSession()
         stopForegroundCompat()
         stopSelf()
     }
 
     private fun stopForegroundCompat() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-        } else {
-            @Suppress("DEPRECATION")
-            stopForeground(true)
-        }
+        stopForeground(STOP_FOREGROUND_REMOVE)
     }
 
     private fun ensureNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = getSystemService(NotificationManager::class.java)
-            if (nm.getNotificationChannel(CHANNEL_ID) == null) {
-                val channel = NotificationChannel(
-                    CHANNEL_ID,
-                    "Odtwarzanie w tle Phonon TTS",
-                    NotificationManager.IMPORTANCE_LOW,
-                ).apply {
-                    description = "Sterowanie czytaniem artykułów i tekstów na zablokowanym ekranie"
-                    setShowBadge(false)
-                }
-                nm.createNotificationChannel(channel)
+        val nm = getSystemService(NotificationManager::class.java)
+        if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "Odtwarzanie w tle Phonon TTS",
+                NotificationManager.IMPORTANCE_LOW,
+            ).apply {
+                description = "Sterowanie czytaniem artykułów i tekstów na zablokowanym ekranie"
+                setShowBadge(false)
             }
+            nm.createNotificationChannel(channel)
         }
     }
 
@@ -288,11 +442,29 @@ class PhononReaderService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        val prevActionIntent = PendingIntent.getService(
+            this,
+            103,
+            Intent(this, PhononReaderService::class.java).apply {
+                action = ACTION_PREVIOUS
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
         val toggleActionIntent = PendingIntent.getService(
             this,
             101,
             Intent(this, PhononReaderService::class.java).apply {
                 action = if (isPaused) ACTION_RESUME else ACTION_PAUSE
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val nextActionIntent = PendingIntent.getService(
+            this,
+            104,
+            Intent(this, PhononReaderService::class.java).apply {
+                action = ACTION_NEXT
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -306,7 +478,7 @@ class PhononReaderService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val progressSuffix = if (totalSegments > 1 && currentSegmentIndex > 0) {
+        val progressSuffix = if (totalSegments > 0 && currentSegmentIndex > 0) {
             " ($currentSegmentIndex/$totalSegments)"
         } else {
             ""
@@ -320,25 +492,62 @@ class PhononReaderService : Service() {
         val toggleLabel = if (isPaused) "Wznów" else "Pauza"
         val toggleIcon = if (isPaused) android.R.drawable.ic_media_play else android.R.drawable.ic_media_pause
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_phonon_notification)
             .setContentTitle(title)
             .setContentText(currentSnippet)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(currentSnippet))
             .setContentIntent(contentPendingIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .addAction(toggleIcon, toggleLabel, toggleActionIntent)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Zatrzymaj", stopActionIntent)
-            .build()
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .addAction(
+                Notification.Action.Builder(
+                    Icon.createWithResource(this, android.R.drawable.ic_media_previous),
+                    "Poprzedni",
+                    prevActionIntent,
+                ).build(),
+            )
+            .addAction(
+                Notification.Action.Builder(
+                    Icon.createWithResource(this, toggleIcon),
+                    toggleLabel,
+                    toggleActionIntent,
+                ).build(),
+            )
+            .addAction(
+                Notification.Action.Builder(
+                    Icon.createWithResource(this, android.R.drawable.ic_media_next),
+                    "Następny",
+                    nextActionIntent,
+                ).build(),
+            )
+            .addAction(
+                Notification.Action.Builder(
+                    Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel),
+                    "Zatrzymaj",
+                    stopActionIntent,
+                ).build(),
+            )
+
+        mediaSession?.let { session ->
+            builder.setStyle(
+                Notification.MediaStyle()
+                    .setMediaSession(session.sessionToken)
+                    .setShowActionsInCompactView(0, 1, 2),
+            )
+        }
+
+        return builder.build()
     }
 
     override fun onDestroy() {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
         cancelToken?.set(true)
         pauseToken?.set(false)
         PhononEngineManager.cancelActiveSynthesis()
         releaseWakeLock()
+        releaseMediaSession()
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -348,7 +557,13 @@ class PhononReaderService : Service() {
         const val ACTION_PAUSE = "com.example.phonon.action.READER_PAUSE"
         const val ACTION_RESUME = "com.example.phonon.action.READER_RESUME"
         const val ACTION_TOGGLE_PAUSE = "com.example.phonon.action.READER_TOGGLE_PAUSE"
+        const val ACTION_NEXT = "com.example.phonon.action.READER_NEXT"
+        const val ACTION_PREVIOUS = "com.example.phonon.action.READER_PREVIOUS"
+        const val ACTION_REFRESH_SLEEP_TIMER = "com.example.phonon.action.REFRESH_SLEEP_TIMER"
         const val ACTION_STOP = "com.example.phonon.action.READER_STOP"
+
+        val SLEEP_TIMER_OPTIONS_MINUTES = listOf(null, 15, 30, 45, 60)
+        const val SLEEP_TIMER_FADE_OUT_MS = 2000L
 
         private const val EXTRA_TEXT = "extra_text"
         private const val EXTRA_MODEL_ID = "extra_model_id"
@@ -364,6 +579,12 @@ class PhononReaderService : Service() {
         private val _errorFlow = MutableStateFlow<String?>(null)
         val errorFlow: StateFlow<String?> = _errorFlow.asStateFlow()
 
+        private val _sleepTimerMinutes = MutableStateFlow<Int?>(null)
+        val sleepTimerMinutes: StateFlow<Int?> = _sleepTimerMinutes.asStateFlow()
+
+        private val _sleepTimerRemainingSeconds = MutableStateFlow<Int?>(null)
+        val sleepTimerRemainingSeconds: StateFlow<Int?> = _sleepTimerRemainingSeconds.asStateFlow()
+
         @Volatile
         private var largePendingText: String? = null
 
@@ -375,6 +596,25 @@ class PhononReaderService : Service() {
 
         fun clearError() {
             _errorFlow.value = null
+        }
+
+        fun formatRemainingTime(totalSeconds: Int): String {
+            val safe = totalSeconds.coerceAtLeast(0)
+            val mins = safe / 60
+            val secs = safe % 60
+            return String.format(Locale.US, "%02d:%02d", mins, secs)
+        }
+
+        fun setSleepTimer(context: Context, minutes: Int?) {
+            val normalized = minutes?.takeIf { it > 0 }
+            _sleepTimerMinutes.value = normalized
+            _sleepTimerRemainingSeconds.value = normalized?.let { it * 60 }
+            if (PhononEngineManager.isPlaying.value) {
+                val intent = Intent(context, PhononReaderService::class.java).apply {
+                    action = ACTION_REFRESH_SLEEP_TIMER
+                }
+                runCatching { context.startService(intent) }
+            }
         }
 
         fun startReading(
@@ -403,6 +643,22 @@ class PhononReaderService : Service() {
             if (!PhononEngineManager.isPlaying.value) return
             val intent = Intent(context, PhononReaderService::class.java).apply {
                 action = ACTION_TOGGLE_PAUSE
+            }
+            context.startService(intent)
+        }
+
+        fun skipNext(context: Context) {
+            if (!PhononEngineManager.isPlaying.value) return
+            val intent = Intent(context, PhononReaderService::class.java).apply {
+                action = ACTION_NEXT
+            }
+            context.startService(intent)
+        }
+
+        fun skipPrevious(context: Context) {
+            if (!PhononEngineManager.isPlaying.value) return
+            val intent = Intent(context, PhononReaderService::class.java).apply {
+                action = ACTION_PREVIOUS
             }
             context.startService(intent)
         }

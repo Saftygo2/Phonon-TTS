@@ -196,6 +196,7 @@ class PhononTtsService : TextToSpeechService() {
             autoProsodyEnabled = prefs.autoProsodyEnabled,
             expressionIntensityPercent = prefs.expressionIntensityPercent,
             batchNeutralSentences = prefs.smartBatterySaverEnabled,
+            skipFootnotesAndSeparators = prefs.skipFootnotesAndSeparators,
         )
         if (sentences.isEmpty()) {
             callback.done()
@@ -219,6 +220,7 @@ class PhononTtsService : TextToSpeechService() {
                     systemPitch = systemPitch,
                     polishNormalizationEnabled = prefs.polishNormalizationEnabled,
                     customDictionary = customDict,
+                    skipFootnotesAndSeparators = prefs.skipFootnotesAndSeparators,
                     cancelToken = cancelToken,
                     onAudioBytes = { bytes, byteCount ->
                         !isStopped && sendBufferToCallback(callback, bytes, byteCount, maxBuffer, cancelToken)
@@ -248,6 +250,7 @@ class PhononTtsService : TextToSpeechService() {
                         emotion = sentence.prosody.emotion,
                         polishNormalizationEnabled = prefs.polishNormalizationEnabled,
                         customDictionary = customDict,
+                        skipFootnotesAndSeparators = prefs.skipFootnotesAndSeparators,
                         cancelToken = cancelToken,
                         onPcm16 = { bytes, byteCount ->
                             !isStopped && sendBufferToCallback(callback, bytes, byteCount, maxBuffer, cancelToken)

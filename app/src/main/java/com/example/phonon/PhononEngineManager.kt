@@ -12,6 +12,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,6 +31,7 @@ import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 data class ModelMetadata(
     val sampleRate: Int,
@@ -55,6 +57,12 @@ data class AudioSegmentChunk(
     val synthMs: Double,
     val speechSamples: Long,
     val silenceSamples: Long,
+)
+
+data class PlaybackSegmentProgress(
+    val currentIndex: Int = 0,
+    val totalCount: Int = 0,
+    val currentText: String = "",
 )
 
 sealed interface EngineLoadState {
@@ -125,11 +133,32 @@ object PhononEngineManager {
     private val _lastMetrics = MutableStateFlow<SynthesisMetrics?>(null)
     val lastMetrics: StateFlow<SynthesisMetrics?> = _lastMetrics.asStateFlow()
 
+    private val _segmentProgress = MutableStateFlow(PlaybackSegmentProgress())
+    val segmentProgress: StateFlow<PlaybackSegmentProgress> = _segmentProgress.asStateFlow()
+
     @Volatile
     private var activeCancelFlag: AtomicBoolean? = null
 
     @Volatile
     private var activePauseFlag: AtomicBoolean? = null
+
+    @Volatile
+    private var activeJumpFlag: AtomicInteger? = null
+
+    @Volatile
+    private var activeProducerCancelFlag: AtomicBoolean? = null
+
+    @Volatile
+    private var activeAudioTrack: AudioTrack? = null
+
+    @Volatile
+    private var activeSegmentIndex: Int = 0
+
+    @Volatile
+    private var activeSegmentTotal: Int = 0
+
+    @Volatile
+    private var activeVolumeMultiplier: Float = 1.0f
 
     fun setIdleAutoUnloadEnabled(enabled: Boolean) {
         synchronized(idleLock) {
@@ -384,7 +413,9 @@ object PhononEngineManager {
 
     fun cancelActiveSynthesis() {
         activeCancelFlag?.set(true)
+        activeProducerCancelFlag?.set(true)
         activePauseFlag?.set(false)
+        activeJumpFlag?.set(-1)
         _isPaused.value = false
     }
 
@@ -404,6 +435,41 @@ object PhononEngineManager {
         val next = !_isPaused.value
         if (next) pauseActiveSynthesis() else resumeActiveSynthesis()
         return _isPaused.value
+    }
+
+    fun skipToNextSegment(): Boolean {
+        val jumpFlag = activeJumpFlag ?: return false
+        val total = activeSegmentTotal
+        if (!_isPlaying.value || total <= 1) return false
+        val current = activeSegmentIndex.coerceIn(0, total - 1)
+        if (current >= total - 1) return false
+        jumpFlag.set(current + 1)
+        activeProducerCancelFlag?.set(true)
+        return true
+    }
+
+    fun skipToPreviousSegment(): Boolean {
+        val jumpFlag = activeJumpFlag ?: return false
+        val total = activeSegmentTotal
+        if (!_isPlaying.value || total <= 0) return false
+        val current = activeSegmentIndex.coerceIn(0, total - 1)
+        val target = (current - 1).coerceAtLeast(0)
+        jumpFlag.set(target)
+        activeProducerCancelFlag?.set(true)
+        return true
+    }
+
+    suspend fun fadeOutVolume(durationMs: Long = 2000L) {
+        val track = activeAudioTrack ?: return
+        val steps = 20
+        val stepDelayMs = (durationMs / steps).coerceAtLeast(10L)
+        for (i in 1..steps) {
+            if (activeAudioTrack !== track || activeCancelFlag?.get() == true) break
+            val vol = (1.0f - (i.toFloat() / steps)).coerceIn(0.0f, 1.0f)
+            activeVolumeMultiplier = vol
+            runCatching { track.setVolume(vol) }
+            delay(stepDelayMs)
+        }
     }
 
     private fun resolveVoiceName(requestedVoice: String?, availableVoices: List<String>): String? = when {
@@ -446,6 +512,7 @@ object PhononEngineManager {
         emotion: Emotion = Emotion.NEUTRAL,
         polishNormalizationEnabled: Boolean = true,
         customDictionary: Map<String, String> = emptyMap(),
+        skipFootnotesAndSeparators: Boolean = true,
         cancelToken: AtomicBoolean,
         onPcm16: (bytes: ByteArray, byteCount: Int) -> Boolean,
     ): SynthesisMetrics {
@@ -455,7 +522,9 @@ object PhononEngineManager {
             val ready = loadOnFfiThread(modelId, modelDir)
             val tts = loadedTts ?: throw IllegalStateException("Brak załadowanego modelu")
             val finalSegmentText = if (polishNormalizationEnabled && languageIso1 == "pl") {
-                PolishTextNormalizer.normalize(segmentText, customDictionary)
+                PolishTextNormalizer.normalize(segmentText, customDictionary, skipFootnotesAndSeparators)
+            } else if (skipFootnotesAndSeparators) {
+                PolishTextNormalizer.stripFootnotesAndSeparators(segmentText)
             } else {
                 segmentText
             }
@@ -527,6 +596,7 @@ object PhononEngineManager {
         systemPitch: Float,
         polishNormalizationEnabled: Boolean,
         customDictionary: Map<String, String>,
+        skipFootnotesAndSeparators: Boolean = true,
         cancelToken: AtomicBoolean,
         onAudioBytes: (bytes: ByteArray, byteCount: Int) -> Boolean,
     ) {
@@ -567,6 +637,7 @@ object PhononEngineManager {
                         basePitch = systemPitch,
                         polishNormalizationEnabled = polishNormalizationEnabled,
                         customDictionary = customDictionary,
+                        skipFootnotesAndSeparators = skipFootnotesAndSeparators,
                         cancelToken = cancelToken,
                         producerCancel = producerCancel,
                     ) ?: continue
@@ -642,12 +713,16 @@ object PhononEngineManager {
         customDictionary: Map<String, String> = emptyMap(),
         batchNeutralSentences: Boolean = true,
         lookaheadPrefetchEnabled: Boolean = true,
+        skipFootnotesAndSeparators: Boolean = true,
         cancelToken: AtomicBoolean,
         pauseToken: AtomicBoolean = AtomicBoolean(false),
         onSegmentStarted: ((segmentText: String, index: Int, total: Int) -> Unit)? = null,
     ): SynthesisMetrics {
+        val jumpToken = AtomicInteger(-1)
         activeCancelFlag = cancelToken
         activePauseFlag = pauseToken
+        activeJumpFlag = jumpToken
+        activeVolumeMultiplier = 1.0f
         _isPlaying.value = true
         _isPaused.value = pauseToken.get()
         onSynthesisStart()
@@ -661,14 +736,18 @@ object PhononEngineManager {
             autoProsodyEnabled = autoProsodyEnabled,
             expressionIntensityPercent = expressionIntensityPercent,
             batchNeutralSentences = batchNeutralSentences,
+            skipFootnotesAndSeparators = skipFootnotesAndSeparators,
         )
 
         if (sentences.isEmpty()) {
-            _isPaused.value = false
-            _isPlaying.value = false
+            cleanupPlaybackFlags(cancelToken, pauseToken, jumpToken)
             onSynthesisFinish()
             return SynthesisMetrics(0.0, 0.0, 0.0, 0.0, DEFAULT_SAMPLE_RATE)
         }
+
+        activeSegmentIndex = 0
+        activeSegmentTotal = sentences.size
+        _segmentProgress.value = PlaybackSegmentProgress(1, sentences.size, sentences.first().text)
 
         if (lookaheadPrefetchEnabled && sentences.size > 1) {
             consumerScope.launch {
@@ -684,8 +763,10 @@ object PhononEngineManager {
                         pitchPercent = pitchPercent,
                         polishNormalizationEnabled = polishNormalizationEnabled,
                         customDictionary = customDictionary,
+                        skipFootnotesAndSeparators = skipFootnotesAndSeparators,
                         cancelToken = cancelToken,
                         pauseToken = pauseToken,
+                        jumpToken = jumpToken,
                         onSegmentStarted = onSegmentStarted,
                     )
                     _lastMetrics.value = metrics
@@ -693,7 +774,7 @@ object PhononEngineManager {
                 } catch (t: Throwable) {
                     deferred.completeExceptionally(t)
                 } finally {
-                    cleanupPlaybackFlags(cancelToken, pauseToken)
+                    cleanupPlaybackFlags(cancelToken, pauseToken, jumpToken)
                     onSynthesisFinish()
                 }
             }
@@ -713,6 +794,8 @@ object PhononEngineManager {
 
                 val audioTrack = createStreamingAudioTrack(sampleRate)
                 track = audioTrack
+                activeAudioTrack = audioTrack
+                runCatching { audioTrack.setVolume(activeVolumeMultiplier) }
                 audioTrack.play()
 
                 val baseSpeed = (speechRatePercent / 100f).coerceIn(0.25f, 4.0f)
@@ -723,17 +806,39 @@ object PhononEngineManager {
                 var speechSamples = 0L
                 var silenceSamples = 0L
 
-                for ((index, sentence) in sentences.withIndex()) {
-                    if (!waitIfPaused(audioTrack, cancelToken, pauseToken)) break
+                var index = 0
+                while (index < sentences.size && !cancelToken.get()) {
+                    val pendingJumpBefore = jumpToken.getAndSet(-1)
+                    if (pendingJumpBefore >= 0) {
+                        flushTrackForJump(audioTrack, pauseToken)
+                        index = pendingJumpBefore.coerceIn(0, sentences.lastIndex)
+                        continue
+                    }
+
+                    val sentence = sentences[index]
+                    activeSegmentIndex = index
+                    _segmentProgress.value = PlaybackSegmentProgress(index + 1, sentences.size, sentence.text)
+                    onSegmentStarted?.invoke(sentence.text, index, sentences.size)
+
+                    if (!waitIfPaused(audioTrack, cancelToken, pauseToken, jumpToken)) break
+                    val jumpAfterPause = jumpToken.getAndSet(-1)
+                    if (jumpAfterPause >= 0) {
+                        flushTrackForJump(audioTrack, pauseToken)
+                        index = jumpAfterPause.coerceIn(0, sentences.lastIndex)
+                        continue
+                    }
 
                     val spokenText = if (polishNormalizationEnabled && languageIso1 == "pl") {
-                        PolishTextNormalizer.normalize(sentence.text, customDictionary)
+                        PolishTextNormalizer.normalize(sentence.text, customDictionary, skipFootnotesAndSeparators)
+                    } else if (skipFootnotesAndSeparators) {
+                        PolishTextNormalizer.stripFootnotesAndSeparators(sentence.text)
                     } else {
                         sentence.text
                     }
-                    if (spokenText.isBlank()) continue
-
-                    onSegmentStarted?.invoke(sentence.text, index, sentences.size)
+                    if (spokenText.isBlank()) {
+                        index++
+                        continue
+                    }
 
                     val targetVoice = if (sentence.isDialogue && dialogueVoice != null) {
                         dialogueVoice
@@ -751,10 +856,13 @@ object PhononEngineManager {
                     )
 
                     val result = tts.speak(spokenText) { rawPcm ->
-                        if (!waitIfPaused(audioTrack, cancelToken, pauseToken)) return@speak false
+                        if (jumpToken.get() >= 0) return@speak false
+                        if (!waitIfPaused(audioTrack, cancelToken, pauseToken, jumpToken)) return@speak false
+                        if (jumpToken.get() >= 0) return@speak false
                         sonic.processFloatToPcm16(rawPcm) { bytes, byteCount ->
+                            if (jumpToken.get() >= 0) return@processFloatToPcm16 false
                             speechSamples += byteCount / 2
-                            writeAllToTrack(audioTrack, bytes, byteCount, cancelToken, pauseToken)
+                            writeAllToTrack(audioTrack, bytes, byteCount, cancelToken, pauseToken, jumpToken)
                         }
                     }
 
@@ -763,11 +871,31 @@ object PhononEngineManager {
                     }
                     totalSynthMs += result.totalMs
 
-                    if (!waitIfPaused(audioTrack, cancelToken, pauseToken)) break
+                    val jumpDuringSpeak = jumpToken.getAndSet(-1)
+                    if (jumpDuringSpeak >= 0) {
+                        flushTrackForJump(audioTrack, pauseToken)
+                        index = jumpDuringSpeak.coerceIn(0, sentences.lastIndex)
+                        continue
+                    }
+
+                    if (!waitIfPaused(audioTrack, cancelToken, pauseToken, jumpToken)) break
+                    val jumpBeforeFlush = jumpToken.getAndSet(-1)
+                    if (jumpBeforeFlush >= 0) {
+                        flushTrackForJump(audioTrack, pauseToken)
+                        index = jumpBeforeFlush.coerceIn(0, sentences.lastIndex)
+                        continue
+                    }
 
                     val flushedOk = sonic.flushToPcm16 { bytes, byteCount ->
+                        if (jumpToken.get() >= 0) return@flushToPcm16 false
                         speechSamples += byteCount / 2
-                        writeAllToTrack(audioTrack, bytes, byteCount, cancelToken, pauseToken)
+                        writeAllToTrack(audioTrack, bytes, byteCount, cancelToken, pauseToken, jumpToken)
+                    }
+                    val jumpDuringFlush = jumpToken.getAndSet(-1)
+                    if (jumpDuringFlush >= 0) {
+                        flushTrackForJump(audioTrack, pauseToken)
+                        index = jumpDuringFlush.coerceIn(0, sentences.lastIndex)
+                        continue
                     }
                     if (!flushedOk || cancelToken.get()) break
 
@@ -775,12 +903,27 @@ object PhononEngineManager {
                         val silenceBytes = TextSegmenter.buildSilencePcm16(sampleRate, sentence.prosody.pauseAfterMs)
                         if (silenceBytes.isNotEmpty()) {
                             silenceSamples += silenceBytes.size / 2
-                            if (!writeAllToTrack(audioTrack, silenceBytes, silenceBytes.size, cancelToken, pauseToken)) break
+                            val okPause = writeAllToTrack(audioTrack, silenceBytes, silenceBytes.size, cancelToken, pauseToken, jumpToken)
+                            val jumpDuringPause = jumpToken.getAndSet(-1)
+                            if (jumpDuringPause >= 0) {
+                                flushTrackForJump(audioTrack, pauseToken)
+                                index = jumpDuringPause.coerceIn(0, sentences.lastIndex)
+                                continue
+                            }
+                            if (!okPause) break
+                        }
+                    }
+
+                    index++
+                    if (index >= sentences.size && !cancelToken.get()) {
+                        drainAudioTrack(audioTrack, speechSamples + silenceSamples, sampleRate, cancelToken, pauseToken, jumpToken)
+                        val jumpAfterDrain = jumpToken.getAndSet(-1)
+                        if (jumpAfterDrain >= 0) {
+                            flushTrackForJump(audioTrack, pauseToken)
+                            index = jumpAfterDrain.coerceIn(0, sentences.lastIndex)
                         }
                     }
                 }
-
-                drainAudioTrack(audioTrack, speechSamples + silenceSamples, sampleRate, cancelToken, pauseToken)
 
                 val totalFramesWritten = speechSamples + silenceSamples
                 val speechAudioMs = (speechSamples.toDouble() / sampleRate) * 1000.0
@@ -799,7 +942,7 @@ object PhononEngineManager {
                 deferred.completeExceptionally(t)
             } finally {
                 releaseAudioTrack(track, cancelToken)
-                cleanupPlaybackFlags(cancelToken, pauseToken)
+                cleanupPlaybackFlags(cancelToken, pauseToken, jumpToken)
                 onSynthesisFinish()
             }
         }
@@ -817,13 +960,17 @@ object PhononEngineManager {
         pitchPercent: Int,
         polishNormalizationEnabled: Boolean,
         customDictionary: Map<String, String>,
+        skipFootnotesAndSeparators: Boolean,
         cancelToken: AtomicBoolean,
         pauseToken: AtomicBoolean,
+        jumpToken: AtomicInteger,
         onSegmentStarted: ((segmentText: String, index: Int, total: Int) -> Unit)?,
     ): SynthesisMetrics {
         val ready = ensureLoaded(modelId, modelDir)
         val sampleRate = ready.sampleRate
         val audioTrack = createStreamingAudioTrack(sampleRate)
+        activeAudioTrack = audioTrack
+        runCatching { audioTrack.setVolume(activeVolumeMultiplier) }
         audioTrack.play()
 
         val baseSpeed = (speechRatePercent / 100f).coerceIn(0.25f, 4.0f)
@@ -837,13 +984,34 @@ object PhononEngineManager {
 
         try {
             while (nextSegmentIndex < sentences.size && !cancelToken.get()) {
+                val pendingJumpStart = jumpToken.getAndSet(-1)
+                if (pendingJumpStart >= 0) {
+                    flushTrackForJump(audioTrack, pauseToken)
+                    nextSegmentIndex = pendingJumpStart.coerceIn(0, sentences.lastIndex)
+                }
+
                 if (pauseToken.get()) {
-                    if (!waitIfPaused(audioTrack, cancelToken, pauseToken)) break
+                    val pausedSentence = sentences[nextSegmentIndex]
+                    activeSegmentIndex = nextSegmentIndex
+                    _segmentProgress.value = PlaybackSegmentProgress(
+                        currentIndex = nextSegmentIndex + 1,
+                        totalCount = sentences.size,
+                        currentText = pausedSentence.text,
+                    )
+                    onSegmentStarted?.invoke(pausedSentence.text, nextSegmentIndex, sentences.size)
+                    if (!waitIfPaused(audioTrack, cancelToken, pauseToken, jumpToken)) break
+                    val jumpAfterPause = jumpToken.getAndSet(-1)
+                    if (jumpAfterPause >= 0) {
+                        flushTrackForJump(audioTrack, pauseToken)
+                        nextSegmentIndex = jumpAfterPause.coerceIn(0, sentences.lastIndex)
+                        continue
+                    }
                 }
 
                 val channel = Channel<AudioSegmentChunk>(capacity = LOOKAHEAD_PREFETCH_LIMIT)
                 val lookaheadPermits = Semaphore(LOOKAHEAD_PREFETCH_LIMIT)
                 val producerCancel = AtomicBoolean(false)
+                activeProducerCancelFlag = producerCancel
                 val batchStartIdx = nextSegmentIndex
 
                 ffiExecutor.execute {
@@ -875,6 +1043,7 @@ object PhononEngineManager {
                                 basePitch = basePitch,
                                 polishNormalizationEnabled = polishNormalizationEnabled,
                                 customDictionary = customDictionary,
+                                skipFootnotesAndSeparators = skipFootnotesAndSeparators,
                                 cancelToken = cancelToken,
                                 producerCancel = producerCancel,
                             ) ?: continue
@@ -896,18 +1065,40 @@ object PhononEngineManager {
                     }
                 }
 
-                var interruptedByPause = false
+                var interruptedByControl = false
                 try {
                     while (!cancelToken.get()) {
+                        val preReceiveJump = jumpToken.getAndSet(-1)
+                        if (preReceiveJump >= 0) {
+                            producerCancel.set(true)
+                            channel.cancel()
+                            flushTrackForJump(audioTrack, pauseToken)
+                            nextSegmentIndex = preReceiveJump.coerceIn(0, sentences.lastIndex)
+                            interruptedByControl = true
+                            break
+                        }
+
                         val received = channel.receiveCatching()
                         if (received.isClosed) {
                             received.exceptionOrNull()?.let { throw it }
-                            nextSegmentIndex = sentences.size
+                            val closedJump = jumpToken.getAndSet(-1)
+                            if (closedJump >= 0) {
+                                flushTrackForJump(audioTrack, pauseToken)
+                                nextSegmentIndex = closedJump.coerceIn(0, sentences.lastIndex)
+                            } else if (!producerCancel.get()) {
+                                nextSegmentIndex = sentences.size
+                            }
                             break
                         }
 
                         val chunk = received.getOrThrow()
                         nextSegmentIndex = chunk.index + 1
+                        activeSegmentIndex = chunk.index
+                        _segmentProgress.value = PlaybackSegmentProgress(
+                            currentIndex = chunk.index + 1,
+                            totalCount = chunk.total,
+                            currentText = chunk.displayText,
+                        )
 
                         if (firstTtfaMs == null && chunk.ttfaMs > 0.0) {
                             firstTtfaMs = chunk.ttfaMs
@@ -916,14 +1107,28 @@ object PhononEngineManager {
                         onSegmentStarted?.invoke(chunk.displayText, chunk.index, chunk.total)
 
                         var offset = 0
-                        val chunkLimit = 4096
+                        val chunkLimit = 2048
                         while (offset < chunk.byteCount && !cancelToken.get()) {
-                            if (pauseToken.get()) {
-                                // Przy pauzie natychmiast anuluj zadanie Producenta i wyczyść bufor kolejki
+                            val jumpNow = jumpToken.getAndSet(-1)
+                            if (jumpNow >= 0) {
                                 producerCancel.set(true)
                                 channel.cancel()
-                                interruptedByPause = true
-                                if (!waitIfPaused(audioTrack, cancelToken, pauseToken)) break
+                                flushTrackForJump(audioTrack, pauseToken)
+                                nextSegmentIndex = jumpNow.coerceIn(0, sentences.lastIndex)
+                                interruptedByControl = true
+                                break
+                            }
+                            if (pauseToken.get()) {
+                                producerCancel.set(true)
+                                channel.cancel()
+                                interruptedByControl = true
+                                if (!waitIfPaused(audioTrack, cancelToken, pauseToken, jumpToken)) break
+                                val jumpAfterPause = jumpToken.getAndSet(-1)
+                                if (jumpAfterPause >= 0) {
+                                    flushTrackForJump(audioTrack, pauseToken)
+                                    nextSegmentIndex = jumpAfterPause.coerceIn(0, sentences.lastIndex)
+                                    break
+                                }
                             }
                             if (cancelToken.get()) break
                             val len = minOf(chunkLimit, chunk.byteCount - offset)
@@ -933,17 +1138,32 @@ object PhononEngineManager {
                             offset += written
                         }
 
-                        if (cancelToken.get()) break
+                        if (cancelToken.get() || interruptedByControl) break
 
                         val pause = chunk.pauseBytes
                         if (pause != null && pause.isNotEmpty()) {
                             var pOff = 0
                             while (pOff < pause.size && !cancelToken.get()) {
+                                val jumpNow = jumpToken.getAndSet(-1)
+                                if (jumpNow >= 0) {
+                                    producerCancel.set(true)
+                                    channel.cancel()
+                                    flushTrackForJump(audioTrack, pauseToken)
+                                    nextSegmentIndex = jumpNow.coerceIn(0, sentences.lastIndex)
+                                    interruptedByControl = true
+                                    break
+                                }
                                 if (pauseToken.get()) {
                                     producerCancel.set(true)
                                     channel.cancel()
-                                    interruptedByPause = true
-                                    if (!waitIfPaused(audioTrack, cancelToken, pauseToken)) break
+                                    interruptedByControl = true
+                                    if (!waitIfPaused(audioTrack, cancelToken, pauseToken, jumpToken)) break
+                                    val jumpAfterPause = jumpToken.getAndSet(-1)
+                                    if (jumpAfterPause >= 0) {
+                                        flushTrackForJump(audioTrack, pauseToken)
+                                        nextSegmentIndex = jumpAfterPause.coerceIn(0, sentences.lastIndex)
+                                        break
+                                    }
                                 }
                                 if (cancelToken.get()) break
                                 val len = minOf(chunkLimit, pause.size - pOff)
@@ -954,20 +1174,26 @@ object PhononEngineManager {
                             }
                         }
 
-                        if (cancelToken.get()) break
-                        if (interruptedByPause) {
-                            // Wznów kolejkowanie Producenta od kolejnego segmentu (`nextSegmentIndex`)
-                            break
-                        }
+                        if (cancelToken.get() || interruptedByControl) break
                         lookaheadPermits.release()
                     }
                 } finally {
                     producerCancel.set(true)
+                    if (activeProducerCancelFlag === producerCancel) {
+                        activeProducerCancelFlag = null
+                    }
                     channel.cancel()
                 }
-            }
 
-            drainAudioTrack(audioTrack, speechSamples + silenceSamples, sampleRate, cancelToken, pauseToken)
+                if (nextSegmentIndex >= sentences.size && jumpToken.get() < 0 && !cancelToken.get()) {
+                    drainAudioTrack(audioTrack, speechSamples + silenceSamples, sampleRate, cancelToken, pauseToken, jumpToken)
+                    val jumpAfterDrain = jumpToken.getAndSet(-1)
+                    if (jumpAfterDrain >= 0) {
+                        flushTrackForJump(audioTrack, pauseToken)
+                        nextSegmentIndex = jumpAfterDrain.coerceIn(0, sentences.lastIndex)
+                    }
+                }
+            }
 
             val totalFramesWritten = speechSamples + silenceSamples
             val speechAudioMs = (speechSamples.toDouble() / sampleRate) * 1000.0
@@ -985,11 +1211,21 @@ object PhononEngineManager {
         }
     }
 
+    private fun flushTrackForJump(audioTrack: AudioTrack, pauseToken: AtomicBoolean) {
+        runCatching {
+            audioTrack.pause()
+            audioTrack.flush()
+            if (!pauseToken.get()) {
+                audioTrack.play()
+            }
+        }
+    }
+
     /**
      * Eksportuje cały tekst (z normalizacją, emocjami, przełączaniem głosów, DSP i pauzami PCM)
-     * do pliku WAV (PCM 16-bit mono, z 44-bajtowym nagłówkiem RIFF/WAV) bez nadmiernego zużycia RAM.
+     * do lekkiego skompresowanego pliku `.m4a` (AAC-LC 96 kbps) przy użyciu sprzętowego [MediaCodec].
      */
-    suspend fun exportToWavStream(
+    suspend fun exportToM4aStream(
         modelId: String,
         modelDir: File,
         languageIso1: String,
@@ -1005,13 +1241,14 @@ object PhononEngineManager {
         polishNormalizationEnabled: Boolean,
         customDictionary: Map<String, String>,
         batchNeutralSentences: Boolean,
+        skipFootnotesAndSeparators: Boolean = true,
         cacheDir: File,
         cancelToken: AtomicBoolean,
         openOutputStream: () -> OutputStream,
     ): SynthesisMetrics {
         onSynthesisStart()
         val deferred = CompletableDeferred<SynthesisMetrics>()
-        val tempPcm = File.createTempFile("phonon_export_", ".pcm", cacheDir)
+        val tempM4a = File.createTempFile("phonon_export_", ".m4a", cacheDir)
 
         ffiExecutor.execute {
             try {
@@ -1025,6 +1262,7 @@ object PhononEngineManager {
                     autoProsodyEnabled = autoProsodyEnabled,
                     expressionIntensityPercent = expressionIntensityPercent,
                     batchNeutralSentences = batchNeutralSentences,
+                    skipFootnotesAndSeparators = skipFootnotesAndSeparators,
                 )
 
                 val narratorVoice = resolveVoiceName(voiceName, ready.voices)
@@ -1032,17 +1270,21 @@ object PhononEngineManager {
                 val baseSpeed = (speechRatePercent / 100f).coerceIn(0.25f, 4.0f)
                 val basePitch = (pitchPercent / 100f).coerceIn(0.25f, 4.0f)
 
-                var totalPcmBytes = 0L
                 var speechSamples = 0L
                 var silenceSamples = 0L
                 var firstTtfaMs: Double? = null
                 var totalSynthMs = 0.0
 
-                BufferedOutputStream(FileOutputStream(tempPcm), 16384).use { pcmOut ->
+                AudioFileExporter.M4aStreamEncoder(
+                    outputFile = tempM4a,
+                    sampleRate = sampleRate,
+                ).use { encoder ->
                     for (sentence in sentences) {
                         if (cancelToken.get()) break
                         val spokenText = if (polishNormalizationEnabled && languageIso1 == "pl") {
-                            PolishTextNormalizer.normalize(sentence.text, customDictionary)
+                            PolishTextNormalizer.normalize(sentence.text, customDictionary, skipFootnotesAndSeparators)
+                        } else if (skipFootnotesAndSeparators) {
+                            PolishTextNormalizer.stripFootnotesAndSeparators(sentence.text)
                         } else {
                             sentence.text
                         }
@@ -1067,8 +1309,7 @@ object PhononEngineManager {
                             if (cancelToken.get()) return@speak false
                             sonic.processFloatToPcm16(rawPcm) { bytes, byteCount ->
                                 if (cancelToken.get()) return@processFloatToPcm16 false
-                                pcmOut.write(bytes, 0, byteCount)
-                                totalPcmBytes += byteCount
+                                encoder.writePcm16(bytes, byteCount)
                                 speechSamples += byteCount / 2
                                 true
                             }
@@ -1082,8 +1323,7 @@ object PhononEngineManager {
                         if (!cancelToken.get()) {
                             sonic.flushToPcm16 { bytes, byteCount ->
                                 if (cancelToken.get()) return@flushToPcm16 false
-                                pcmOut.write(bytes, 0, byteCount)
-                                totalPcmBytes += byteCount
+                                encoder.writePcm16(bytes, byteCount)
                                 speechSamples += byteCount / 2
                                 true
                             }
@@ -1092,37 +1332,19 @@ object PhononEngineManager {
                         if (!cancelToken.get() && sentence.prosody.pauseAfterMs > 0) {
                             val silence = TextSegmenter.buildSilencePcm16(sampleRate, sentence.prosody.pauseAfterMs)
                             if (silence.isNotEmpty()) {
-                                pcmOut.write(silence)
-                                totalPcmBytes += silence.size
+                                encoder.writePcm16(silence, silence.size)
                                 silenceSamples += silence.size / 2
                             }
                         }
                     }
-                    pcmOut.flush()
-                }
 
-                if (cancelToken.get()) {
-                    throw CancellationException("Eksport WAV został anulowany.")
-                }
-
-                val header = WavHeaderHelper.buildWavHeader(
-                    pcmDataSizeBytes = totalPcmBytes,
-                    sampleRate = sampleRate,
-                    channels = 1,
-                    bitsPerSample = 16,
-                )
-                openOutputStream().use { out ->
-                    out.write(header)
-                    BufferedInputStream(FileInputStream(tempPcm), 16384).use { pcmIn ->
-                        val copyBuf = ByteArray(16384)
-                        while (true) {
-                            val read = pcmIn.read(copyBuf)
-                            if (read <= 0) break
-                            out.write(copyBuf, 0, read)
-                        }
+                    if (cancelToken.get()) {
+                        throw CancellationException("Eksport audio M4A został anulowany.")
                     }
-                    out.flush()
+                    encoder.finish()
                 }
+
+                AudioFileExporter.copyFileToStream(tempM4a, openOutputStream)
 
                 val totalFrames = speechSamples + silenceSamples
                 val speechMs = (speechSamples.toDouble() / sampleRate) * 1000.0
@@ -1139,7 +1361,7 @@ object PhononEngineManager {
             } catch (t: Throwable) {
                 deferred.completeExceptionally(t)
             } finally {
-                runCatching { tempPcm.delete() }
+                runCatching { tempM4a.delete() }
                 onSynthesisFinish()
             }
         }
@@ -1159,13 +1381,16 @@ object PhononEngineManager {
         basePitch: Float,
         polishNormalizationEnabled: Boolean,
         customDictionary: Map<String, String>,
+        skipFootnotesAndSeparators: Boolean = true,
         cancelToken: AtomicBoolean,
         producerCancel: AtomicBoolean,
     ): AudioSegmentChunk? {
         if (cancelToken.get() || producerCancel.get()) return null
 
         val spokenText = if (polishNormalizationEnabled && languageIso1 == "pl") {
-            PolishTextNormalizer.normalize(sentence.text, customDictionary)
+            PolishTextNormalizer.normalize(sentence.text, customDictionary, skipFootnotesAndSeparators)
+        } else if (skipFootnotesAndSeparators) {
+            PolishTextNormalizer.stripFootnotesAndSeparators(sentence.text)
         } else {
             sentence.text
         }
@@ -1266,17 +1491,19 @@ object PhononEngineManager {
         sampleRate: Int,
         cancelToken: AtomicBoolean,
         pauseToken: AtomicBoolean,
+        jumpToken: AtomicInteger? = null,
     ) {
         if (!cancelToken.get() && totalFramesWritten > 0L) {
             var startWaitMs = SystemClock.elapsedRealtime()
             val headNow = audioTrack.playbackHeadPosition.toLong() and 0xFFFFFFFFL
             val remainingMs = ((totalFramesWritten - headNow).coerceAtLeast(0L) * 1000L) / sampleRate
             val maxWaitMs = remainingMs.coerceIn(0L, 5000L) + 150L
-            while (!cancelToken.get()) {
+            while (!cancelToken.get() && (jumpToken == null || jumpToken.get() < 0)) {
                 if (pauseToken.get()) {
-                    if (!waitIfPaused(audioTrack, cancelToken, pauseToken)) break
+                    if (!waitIfPaused(audioTrack, cancelToken, pauseToken, jumpToken)) break
                     startWaitMs = SystemClock.elapsedRealtime()
                 }
+                if (jumpToken != null && jumpToken.get() >= 0) break
                 val playedFrames = audioTrack.playbackHeadPosition.toLong() and 0xFFFFFFFFL
                 if (playedFrames >= totalFramesWritten) break
                 if (SystemClock.elapsedRealtime() - startWaitMs >= maxWaitMs) break
@@ -1290,6 +1517,9 @@ object PhononEngineManager {
     }
 
     private fun releaseAudioTrack(track: AudioTrack?, cancelToken: AtomicBoolean) {
+        if (activeAudioTrack === track) {
+            activeAudioTrack = null
+        }
         try {
             if (cancelToken.get()) {
                 track?.pause()
@@ -1304,13 +1534,26 @@ object PhononEngineManager {
         }
     }
 
-    private fun cleanupPlaybackFlags(cancelToken: AtomicBoolean, pauseToken: AtomicBoolean) {
+    private fun cleanupPlaybackFlags(
+        cancelToken: AtomicBoolean,
+        pauseToken: AtomicBoolean,
+        jumpToken: AtomicInteger? = null,
+    ) {
         if (activeCancelFlag === cancelToken) {
             activeCancelFlag = null
         }
         if (activePauseFlag === pauseToken) {
             activePauseFlag = null
         }
+        if (jumpToken != null && activeJumpFlag === jumpToken) {
+            activeJumpFlag = null
+        }
+        activeAudioTrack = null
+        activeProducerCancelFlag = null
+        activeSegmentIndex = 0
+        activeSegmentTotal = 0
+        activeVolumeMultiplier = 1.0f
+        _segmentProgress.value = PlaybackSegmentProgress()
         _isPaused.value = false
         _isPlaying.value = false
     }
@@ -1319,11 +1562,13 @@ object PhononEngineManager {
         track: AudioTrack?,
         cancelToken: AtomicBoolean,
         pauseToken: AtomicBoolean,
+        jumpToken: AtomicInteger? = null,
     ): Boolean {
         if (cancelToken.get()) return false
+        if (jumpToken != null && jumpToken.get() >= 0) return true
         if (!pauseToken.get()) return true
         var pausedTrack = false
-        while (pauseToken.get() && !cancelToken.get()) {
+        while (pauseToken.get() && !cancelToken.get() && (jumpToken == null || jumpToken.get() < 0)) {
             if (!pausedTrack) {
                 runCatching { track?.pause() }
                 pausedTrack = true
@@ -1335,6 +1580,7 @@ object PhononEngineManager {
             }
         }
         if (cancelToken.get()) return false
+        if (jumpToken != null && jumpToken.get() >= 0) return true
         if (pausedTrack) {
             runCatching { track?.play() }
         }
@@ -1347,12 +1593,21 @@ object PhononEngineManager {
         byteCount: Int,
         cancelToken: AtomicBoolean,
         pauseToken: AtomicBoolean,
+        jumpToken: AtomicInteger? = null,
     ): Boolean {
         val t = track ?: return false
         var offset = 0
-        val chunkLimit = 4096
+        val chunkLimit = 2048
         while (offset < byteCount) {
-            if (!waitIfPaused(t, cancelToken, pauseToken)) return false
+            if (jumpToken != null && jumpToken.get() >= 0) {
+                flushTrackForJump(t, pauseToken)
+                return false
+            }
+            if (!waitIfPaused(t, cancelToken, pauseToken, jumpToken)) return false
+            if (jumpToken != null && jumpToken.get() >= 0) {
+                flushTrackForJump(t, pauseToken)
+                return false
+            }
             val len = minOf(chunkLimit, byteCount - offset)
             val written = t.write(bytes, offset, len, AudioTrack.WRITE_BLOCKING)
             if (written < 0) return false

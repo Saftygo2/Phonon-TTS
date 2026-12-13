@@ -63,14 +63,19 @@ data class PhononUiState(
     val polishNormalizationEnabled: Boolean = true,
     val smartBatterySaverEnabled: Boolean = true,
     val lookaheadPrefetchEnabled: Boolean = true,
+    val skipFootnotesAndSeparators: Boolean = true,
     val customDictionary: List<CustomPronunciationRule> = emptyList(),
     val customDictOriginalInput: String = "",
     val customDictPhoneticInput: String = "",
     val dialogueVoiceId: String? = null,
     val isSynthesizing: Boolean = false,
     val isPaused: Boolean = false,
-    val isExportingWav: Boolean = false,
+    val isExportingAudio: Boolean = false,
     val previewingVoiceName: String? = null,
+    val segmentCurrentIndex: Int = 0,
+    val segmentTotalCount: Int = 0,
+    val sleepTimerMinutes: Int? = null,
+    val sleepTimerRemainingSeconds: Int? = null,
     val requestedTab: Int? = null,
     val lastMetrics: SynthesisMetrics? = null,
     val statusMessage: String? = null,
@@ -148,6 +153,26 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         viewModelScope.launch {
+            PhononEngineManager.segmentProgress.collect { progress ->
+                _uiState.update {
+                    it.copy(
+                        segmentCurrentIndex = progress.currentIndex,
+                        segmentTotalCount = progress.totalCount,
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            PhononReaderService.sleepTimerMinutes.collect { mins ->
+                _uiState.update { it.copy(sleepTimerMinutes = mins) }
+            }
+        }
+        viewModelScope.launch {
+            PhononReaderService.sleepTimerRemainingSeconds.collect { rem ->
+                _uiState.update { it.copy(sleepTimerRemainingSeconds = rem) }
+            }
+        }
+        viewModelScope.launch {
             PhononReaderService.errorFlow.collect { serviceError ->
                 if (serviceError != null) {
                     _uiState.update { it.copy(errorMessage = serviceError) }
@@ -206,6 +231,7 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
                         polishNormalizationEnabled = prefs.polishNormalizationEnabled,
                         smartBatterySaverEnabled = prefs.smartBatterySaverEnabled,
                         lookaheadPrefetchEnabled = prefs.lookaheadPrefetchEnabled,
+                        skipFootnotesAndSeparators = prefs.skipFootnotesAndSeparators,
                         customDictionary = prefs.customDictionary,
                         catalogVoices = cachedVoices,
                     )
@@ -348,6 +374,11 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
     fun updateLookaheadPrefetchEnabled(enabled: Boolean) {
         _uiState.update { it.copy(lookaheadPrefetchEnabled = enabled) }
         viewModelScope.launch { settingsStore.setLookaheadPrefetchEnabled(enabled) }
+    }
+
+    fun updateSkipFootnotesAndSeparators(enabled: Boolean) {
+        _uiState.update { it.copy(skipFootnotesAndSeparators = enabled) }
+        viewModelScope.launch { settingsStore.setSkipFootnotesAndSeparators(enabled) }
     }
 
     fun updateCustomDictOriginalInput(value: String) {
@@ -501,7 +532,7 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun exportTestAudioToWav(uri: Uri) {
+    fun exportTestAudioToM4a(uri: Uri) {
         val state = _uiState.value
         val model = state.activeModel
         if (model == null) {
@@ -511,19 +542,19 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         if (state.testText.isBlank()) {
-            _uiState.update { it.copy(errorMessage = "Wpisz tekst do zapisania jako plik WAV.") }
+            _uiState.update { it.copy(errorMessage = "Wpisz tekst do zapisania jako plik audio (.m4a).") }
             return
         }
-        if (state.isExportingWav) return
+        if (state.isExportingAudio) return
 
         val cancelToken = AtomicBoolean(false)
         viewModelScope.launch {
             _uiState.update {
-                it.copy(isExportingWav = true, errorMessage = null, statusMessage = "Generowanie pliku WAV…")
+                it.copy(isExportingAudio = true, errorMessage = null, statusMessage = "Kodowanie pliku audio (.m4a)…")
             }
             try {
                 val metrics = withContext(Dispatchers.IO) {
-                    PhononEngineManager.exportToWavStream(
+                    PhononEngineManager.exportToM4aStream(
                         modelId = model.id,
                         modelDir = model.dir,
                         languageIso1 = state.activeLanguageIso1,
@@ -539,29 +570,30 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
                         polishNormalizationEnabled = state.polishNormalizationEnabled,
                         customDictionary = state.customDictionary.associate { it.original to it.phonetic },
                         batchNeutralSentences = state.smartBatterySaverEnabled,
+                        skipFootnotesAndSeparators = state.skipFootnotesAndSeparators,
                         cacheDir = app.cacheDir,
                         cancelToken = cancelToken,
                         openOutputStream = {
                             app.contentResolver.openOutputStream(uri, "wt")
-                                ?: throw IllegalStateException("Nie można otworzyć pliku WAV do zapisu.")
+                                ?: throw IllegalStateException("Nie można otworzyć pliku audio (.m4a) do zapisu.")
                         },
                     )
                 }
                 val sec = String.format(java.util.Locale.US, "%.1f", metrics.audioDurationMs / 1000.0)
-                val msg = "Zapisano plik WAV ($sec s, ${metrics.sampleRate} Hz)."
+                val msg = "Zapisano plik audio .m4a ($sec s, AAC 96 kbps)."
                 Toast.makeText(app, msg, Toast.LENGTH_LONG).show()
                 _uiState.update {
                     it.copy(
-                        isExportingWav = false,
+                        isExportingAudio = false,
                         lastMetrics = metrics,
                         statusMessage = msg,
                         errorMessage = null,
                     )
                 }
             } catch (t: Throwable) {
-                val err = "Błąd eksportu WAV: ${t.message ?: t}"
+                val err = "Błąd eksportu audio (.m4a): ${t.message ?: t}"
                 Toast.makeText(app, err, Toast.LENGTH_LONG).show()
-                _uiState.update { it.copy(isExportingWav = false, errorMessage = err) }
+                _uiState.update { it.copy(isExportingAudio = false, errorMessage = err) }
             }
         }
     }
@@ -653,6 +685,7 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
                     customDictionary = stateSnapshot.customDictionary.associate { it.original to it.phonetic },
                     batchNeutralSentences = stateSnapshot.smartBatterySaverEnabled,
                     lookaheadPrefetchEnabled = stateSnapshot.lookaheadPrefetchEnabled,
+                    skipFootnotesAndSeparators = stateSnapshot.skipFootnotesAndSeparators,
                     cancelToken = token,
                 )
                 _uiState.update { it.copy(lastMetrics = metrics) }
@@ -668,6 +701,18 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
 
     fun togglePausePlayback() {
         PhononReaderService.togglePause(app)
+    }
+
+    fun skipToNextSegment() {
+        PhononReaderService.skipNext(app)
+    }
+
+    fun skipToPreviousSegment() {
+        PhononReaderService.skipPrevious(app)
+    }
+
+    fun setSleepTimer(minutes: Int?) {
+        PhononReaderService.setSleepTimer(app, minutes)
     }
 
     fun stopPlayback() {

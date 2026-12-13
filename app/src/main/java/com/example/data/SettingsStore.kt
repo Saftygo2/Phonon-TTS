@@ -46,6 +46,7 @@ data class AppPreferences(
     val polishNormalizationEnabled: Boolean = true,
     val smartBatterySaverEnabled: Boolean = true,
     val lookaheadPrefetchEnabled: Boolean = true,
+    val skipFootnotesAndSeparators: Boolean = true,
     val customDictionary: List<CustomPronunciationRule> = emptyList(),
     val cachedVoicesJsonl: String = "",
 )
@@ -72,6 +73,7 @@ class SettingsStore(private val context: Context) {
         val POLISH_NORMALIZATION_ENABLED = booleanPreferencesKey("polish_normalization_enabled")
         val SMART_BATTERY_SAVER_ENABLED = booleanPreferencesKey("smart_battery_saver_enabled")
         val LOOKAHEAD_PREFETCH_ENABLED = booleanPreferencesKey("lookahead_prefetch_enabled")
+        val SKIP_FOOTNOTES_AND_SEPARATORS = booleanPreferencesKey("skip_footnotes_and_separators")
         val CUSTOM_DICTIONARY_JSON = stringPreferencesKey("custom_dictionary_json")
         val CACHED_VOICES_JSONL = stringPreferencesKey("cached_voices_jsonl")
     }
@@ -92,6 +94,7 @@ class SettingsStore(private val context: Context) {
             polishNormalizationEnabled = prefs[Keys.POLISH_NORMALIZATION_ENABLED] ?: true,
             smartBatterySaverEnabled = prefs[Keys.SMART_BATTERY_SAVER_ENABLED] ?: true,
             lookaheadPrefetchEnabled = prefs[Keys.LOOKAHEAD_PREFETCH_ENABLED] ?: true,
+            skipFootnotesAndSeparators = prefs[Keys.SKIP_FOOTNOTES_AND_SEPARATORS] ?: true,
             customDictionary = parseCustomDictionary(prefs[Keys.CUSTOM_DICTIONARY_JSON]),
             cachedVoicesJsonl = prefs[Keys.CACHED_VOICES_JSONL].orEmpty(),
         )
@@ -192,6 +195,12 @@ class SettingsStore(private val context: Context) {
         }
     }
 
+    suspend fun setSkipFootnotesAndSeparators(enabled: Boolean) {
+        context.phononDataStore.edit { prefs ->
+            prefs[Keys.SKIP_FOOTNOTES_AND_SEPARATORS] = enabled
+        }
+    }
+
     suspend fun addCustomPronunciationRule(original: String, phonetic: String) {
         val cleanOriginal = original.trim()
         val cleanPhonetic = phonetic.trim()
@@ -234,6 +243,7 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.POLISH_NORMALIZATION_ENABLED] = backup.polishNormalizationEnabled
             prefs[Keys.SMART_BATTERY_SAVER_ENABLED] = backup.smartBatterySaverEnabled
             prefs[Keys.LOOKAHEAD_PREFETCH_ENABLED] = backup.lookaheadPrefetchEnabled
+            prefs[Keys.SKIP_FOOTNOTES_AND_SEPARATORS] = backup.skipFootnotesAndSeparators
             prefs[Keys.TEST_SPEECH_RATE] = backup.testSpeechRate.coerceIn(50, 250)
             prefs[Keys.TEST_PITCH] = backup.testPitch.coerceIn(50, 200)
 

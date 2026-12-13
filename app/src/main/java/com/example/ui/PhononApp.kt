@@ -61,6 +61,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.phonon.AudioFileExporter
 
 private data class PhononTab(
     val label: String,
@@ -142,11 +143,11 @@ fun PhononApp(
         }
     }
 
-    val exportWavLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("audio/wav"),
+    val exportAudioLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument(AudioFileExporter.EXPORT_MIME_TYPE),
     ) { uri ->
         if (uri != null) {
-            viewModel.exportTestAudioToWav(uri)
+            viewModel.exportTestAudioToM4a(uri)
         }
     }
 
@@ -318,8 +319,13 @@ fun PhononApp(
                                     viewModel.playTest()
                                 },
                                 onTogglePausePlayback = viewModel::togglePausePlayback,
+                                onSkipPreviousSegment = viewModel::skipToPreviousSegment,
+                                onSkipNextSegment = viewModel::skipToNextSegment,
+                                onSetSleepTimer = viewModel::setSleepTimer,
                                 onStopPlayback = viewModel::stopPlayback,
-                                onExportWav = { exportWavLauncher.launch("phonon-tts-audio.wav") },
+                                onExportAudio = {
+                                    exportAudioLauncher.launch(AudioFileExporter.DEFAULT_EXPORT_FILE_NAME)
+                                },
                                 onGoToModels = { selectedTab = 1 },
                                 modifier = Modifier.weight(1f),
                             )
@@ -343,6 +349,7 @@ fun PhononApp(
                                 onAutoProsodyEnabledChange = viewModel::updateAutoProsodyEnabled,
                                 onExpressionIntensityChange = viewModel::updateExpressionIntensityPercent,
                                 onPolishNormalizationEnabledChange = viewModel::updatePolishNormalizationEnabled,
+                                onSkipFootnotesAndSeparatorsChange = viewModel::updateSkipFootnotesAndSeparators,
                                 onSmartBatterySaverEnabledChange = viewModel::updateSmartBatterySaverEnabled,
                                 onLookaheadPrefetchEnabledChange = viewModel::updateLookaheadPrefetchEnabled,
                                 onCustomDictOriginalChange = viewModel::updateCustomDictOriginalInput,

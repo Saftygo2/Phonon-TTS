@@ -36,6 +36,8 @@ object EmotionTextAnalyzer {
     const val DEFAULT_EXPRESSION_INTENSITY_PERCENT = 100
     const val MIN_SEGMENT_LENGTH = 40
     const val MAX_NEUTRAL_BATCH_LENGTH = 300
+    const val FAST_FIRST_CHUNK_MAX_LENGTH = 140
+    const val FAST_FIRST_CHUNK_SPLIT_MIN_INDEX = 80
     const val ACTION_SENTENCE_MAX_LENGTH = 35
     const val ACTION_SCENE_SPEED = 1.05f
     const val ACTION_SCENE_PAUSE_MS = 100
@@ -44,9 +46,15 @@ object EmotionTextAnalyzer {
 
     private val LINE_SPLIT_REGEX = Regex("\\r?\\n+")
     private val MULTI_SPACE_REGEX = Regex("[ \\t\\u00A0]+")
+    private val CONJUNCTION_SPLIT_REGEX = Regex(
+        """\s+(?=(?:i|oraz|a|ale|lecz|lub|albo|czy|że|bo|gdyż|ponieważ|więc|jednak|kiedy|gdy|który|która|które|którzy|gdzie|zanim)\b)""",
+        RegexOption.IGNORE_CASE,
+    )
     private val SENTENCE_ENDINGS = setOf('.', '!', '?', ':', ';', '…')
     private val DIALOGUE_DASHES = setOf('—', '–', '-')
-    private val DIALOGUE_OPENERS = setOf('—', '–', '-', '„', '"', '«')
+    private val QUOTE_OPENERS = setOf('„', '"', '«')
+    private val QUOTE_CLOSERS = setOf('”', '"', '»')
+    private val ORNAMENTAL_SEPARATOR_REGEX = Regex("""^\s*(?:[-—–*=~•][ \t]*){3,}\s*$""")
 
     // Polskie skróty zakończone kropką, które nie powinny kończyć zdania
     private val POLISH_ABBREVIATIONS = setOf(
@@ -173,6 +181,8 @@ object EmotionTextAnalyzer {
         val isActionPaced: Boolean = false,
         val hasExplicitSsmlRate: Boolean = false,
         val isVeryLastWithoutNewline: Boolean = false,
+        val preventMergeWithNext: Boolean = false,
+        val preventMergeWithPrevious: Boolean = false,
     )
 
     fun analyze(
@@ -182,6 +192,7 @@ object EmotionTextAnalyzer {
         autoProsodyEnabled: Boolean = true,
         expressionIntensityPercent: Int = DEFAULT_EXPRESSION_INTENSITY_PERCENT,
         batchNeutralSentences: Boolean = true,
+        skipFootnotesAndSeparators: Boolean = true,
     ): List<AnalyzedSentence> {
         if (rawText.isBlank()) return emptyList()
 
@@ -204,6 +215,7 @@ object EmotionTextAnalyzer {
         }
 
         val output = ArrayList<AnalyzedSentence>(rawParagraphs.size * 2)
+        var previousParagraphWasHeading = false
 
         for (pIndex in rawParagraphs.indices) {
             val paragraph = rawParagraphs[pIndex]
@@ -212,9 +224,25 @@ object EmotionTextAnalyzer {
             val visibleParagraph = stripAllMarkersAndTags(paragraph).trim()
             if (visibleParagraph.isEmpty()) continue
 
-            val endsWithPunctuation = visibleParagraph.last() in SENTENCE_ENDINGS
+            if (skipFootnotesAndSeparators && ORNAMENTAL_SEPARATOR_REGEX.matches(visibleParagraph)) {
+                if (output.isNotEmpty() && !isLastParagraph && paragraphPauseMs > 0) {
+                    val last = output.last()
+                    if (last.prosody.pauseAfterMs < paragraphPauseMs) {
+                        output[output.lastIndex] = last.copy(
+                            prosody = last.prosody.copy(pauseAfterMs = paragraphPauseMs),
+                        )
+                    }
+                }
+                continue
+            }
+
+            val visibleWithoutTrailingQuotes = visibleParagraph.trimEnd { it in QUOTE_CLOSERS || it == ')' || it == ']' }
+            val endsWithPunctuation = visibleWithoutTrailingQuotes.isNotEmpty() &&
+                visibleWithoutTrailingQuotes.last() in SENTENCE_ENDINGS
             val isHeading = !endsWithPunctuation
+            val isFastFirstChunkParagraph = !isHeading && (pIndex == 0 || previousParagraphWasHeading)
             val startsWithDialogueDash = visibleParagraph.first() in DIALOGUE_DASHES
+            val startsWithDialogueQuote = visibleParagraph.first() in QUOTE_OPENERS
 
             // Pojedynczą linię dialogową zaczynającą się od myślnika traktujemy jako jeden spójny segment.
             val rawSentences = if (isHeading || startsWithDialogueDash) {
@@ -223,8 +251,7 @@ object EmotionTextAnalyzer {
                 splitParagraphIntoSentences(paragraph)
             }
 
-            // Śledzimy kontekst dialogowy wewnątrz akapitu (np. „Zdanie 1! Zdanie 2.”)
-            var activeQuoteOpen = false
+            // Śledzimy wyłącznie kontekst dialogu myślnikowego wewnątrz akapitu; śródzdaniowe cudzysłowy pozostają głosem narratora.
             var activeDashDialogue = false
             val paragraphItems = ArrayList<ParagraphSegment>(rawSentences.size)
 
@@ -237,29 +264,24 @@ object EmotionTextAnalyzer {
                 var spoken = extracted.cleanText
                 if (spoken.isEmpty()) continue
 
-                if (isHeading && isLastSentenceInParagraph && spoken.last() !in SENTENCE_ENDINGS) {
-                    spoken = "$spoken."
+                if (isHeading && isLastSentenceInParagraph) {
+                    val spokenTrimmed = spoken.trimEnd { it in QUOTE_CLOSERS || it == ')' || it == ']' }
+                    if (spokenTrimmed.isEmpty() || spokenTrimmed.last() !in SENTENCE_ENDINGS) {
+                        spoken = "$spoken."
+                    }
                 }
 
                 val firstVisible = spoken.first()
-                val startsWithDialogue = firstVisible in DIALOGUE_OPENERS
-                val isDialogue = startsWithDialogue || activeQuoteOpen || activeDashDialogue
+                val startsWithDialogueDashInSentence = firstVisible in DIALOGUE_DASHES
+                val isDialogue = startsWithDialogueDash ||
+                    startsWithDialogueQuote ||
+                    startsWithDialogueDashInSentence ||
+                    activeDashDialogue
 
-                // Aktualizacja stanu dialogowego dla kolejnego zdania w tym samym akapicie
-                if (firstVisible in DIALOGUE_DASHES) {
+                if (startsWithDialogueDashInSentence) {
                     activeDashDialogue = !containsClosingInquit(spoken)
                 } else if (activeDashDialogue && containsClosingInquit(spoken)) {
                     activeDashDialogue = false
-                }
-                val openingQuotes = spoken.count { it == '„' }
-                val closingQuotes = spoken.count { it == '”' }
-                val asciiQuotes = spoken.count { it == '"' }
-                if (openingQuotes > closingQuotes) {
-                    activeQuoteOpen = true
-                } else if (closingQuotes > 0) {
-                    activeQuoteOpen = false
-                } else if (asciiQuotes % 2 == 1) {
-                    activeQuoteOpen = !activeQuoteOpen
                 }
 
                 val emotion = if (autoProsodyEnabled) {
@@ -297,35 +319,76 @@ object EmotionTextAnalyzer {
 
                 val finalPauseMs = extracted.ssmlBreakMs ?: basePauseMs
 
-                paragraphItems += ParagraphSegment(
-                    sentence = AnalyzedSentence(
-                        text = spoken,
-                        isDialogue = isDialogue,
-                        isHeading = isHeading && isLastSentenceInParagraph,
-                        prosody = ProsodyProfile(
-                            emotion = emotion,
-                            speed = finalSpeed,
-                            pitch = finalPitch,
-                            volume = finalVolume,
-                            pauseAfterMs = finalPauseMs,
-                        ),
-                    ),
-                    explicitBreakMs = extracted.ssmlBreakMs,
-                    hasExplicitSsmlRate = extracted.ssmlRateMultiplier != 1.0f,
-                    isVeryLastWithoutNewline = isVeryLastWithoutNewline,
+                val prosody = ProsodyProfile(
+                    emotion = emotion,
+                    speed = finalSpeed,
+                    pitch = finalPitch,
+                    volume = finalVolume,
+                    pauseAfterMs = finalPauseMs,
                 )
+
+                val isFirstChunkCandidate = isFastFirstChunkParagraph && sIndex == 0
+                val splitFastChunks = if (isFirstChunkCandidate && spoken.length > FAST_FIRST_CHUNK_MAX_LENGTH) {
+                    splitLongFirstChunkAtClause(spoken, FAST_FIRST_CHUNK_SPLIT_MIN_INDEX)
+                } else {
+                    null
+                }
+
+                if (splitFastChunks != null) {
+                    val (firstClause, remainingClause) = splitFastChunks
+                    paragraphItems += ParagraphSegment(
+                        sentence = AnalyzedSentence(
+                            text = firstClause,
+                            isDialogue = isDialogue,
+                            isHeading = false,
+                            prosody = prosody.copy(pauseAfterMs = 0),
+                        ),
+                        explicitBreakMs = null,
+                        hasExplicitSsmlRate = extracted.ssmlRateMultiplier != 1.0f,
+                        isVeryLastWithoutNewline = false,
+                        preventMergeWithNext = true,
+                    )
+                    paragraphItems += ParagraphSegment(
+                        sentence = AnalyzedSentence(
+                            text = remainingClause,
+                            isDialogue = isDialogue,
+                            isHeading = false,
+                            prosody = prosody,
+                        ),
+                        explicitBreakMs = extracted.ssmlBreakMs,
+                        hasExplicitSsmlRate = extracted.ssmlRateMultiplier != 1.0f,
+                        isVeryLastWithoutNewline = isVeryLastWithoutNewline,
+                        preventMergeWithPrevious = true,
+                    )
+                } else {
+                    val lockFastFirst = isFirstChunkCandidate && spoken.length >= MIN_SEGMENT_LENGTH
+                    paragraphItems += ParagraphSegment(
+                        sentence = AnalyzedSentence(
+                            text = spoken,
+                            isDialogue = isDialogue,
+                            isHeading = isHeading && isLastSentenceInParagraph,
+                            prosody = prosody,
+                        ),
+                        explicitBreakMs = extracted.ssmlBreakMs,
+                        hasExplicitSsmlRate = extracted.ssmlRateMultiplier != 1.0f,
+                        isVeryLastWithoutNewline = isVeryLastWithoutNewline,
+                        preventMergeWithNext = lockFastFirst,
+                    )
+                }
             }
 
             if (paragraphItems.size > 1) {
                 applyDynamicActionPacing(paragraphItems, autoProsodyEnabled, intensity)
                 mergeShortSameVoiceSegments(paragraphItems)
                 if (batchNeutralSentences) {
-                    mergeNeutralSentenceBatches(paragraphItems)
+                    val batchStart = if (isFastFirstChunkParagraph) 1 else 0
+                    mergeNeutralSentenceBatches(paragraphItems, startIndex = batchStart)
                 }
             }
             for (item in paragraphItems) {
                 output += item.sentence
             }
+            previousParagraphWasHeading = isHeading
         }
 
         return output
@@ -390,11 +453,15 @@ object EmotionTextAnalyzer {
                 if (items[i].sentence.text.length >= MIN_SEGMENT_LENGTH) continue
 
                 val canMergeForward = i < items.lastIndex &&
+                    !items[i].preventMergeWithNext &&
+                    !items[i + 1].preventMergeWithPrevious &&
                     !items[i + 1].isActionPaced &&
                     items[i].explicitBreakMs == null &&
                     items[i].sentence.isDialogue == items[i + 1].sentence.isDialogue
 
                 val canMergeBackward = i > 0 &&
+                    !items[i].preventMergeWithPrevious &&
+                    !items[i - 1].preventMergeWithNext &&
                     !items[i - 1].isActionPaced &&
                     items[i - 1].explicitBreakMs == null &&
                     items[i - 1].sentence.isDialogue == items[i].sentence.isDialogue
@@ -429,7 +496,42 @@ object EmotionTextAnalyzer {
                 prosody = dominant.prosody.copy(pauseAfterMs = b.prosody.pauseAfterMs),
             ),
             explicitBreakMs = second.explicitBreakMs,
+            preventMergeWithNext = second.preventMergeWithNext,
+            preventMergeWithPrevious = first.preventMergeWithPrevious,
         )
+    }
+
+    /**
+     * Dzieli bardzo długie pierwsze zdanie (> 140 znaków) po tytule lub na starcie tekstu
+     * na pierwszym przecinku lub spójniku po przekroczeniu 80 znaków, aby pierwszy fragment
+     * wygenerował się natychmiast w kolejce Lookahead Prefetch.
+     */
+    private fun splitLongFirstChunkAtClause(text: String, minIndex: Int): Pair<String, String>? {
+        if (text.length <= minIndex) return null
+
+        var commaSplitPos: Int? = null
+        var idx = minIndex
+        while (idx < text.length) {
+            if (text[idx] == ',') {
+                val tail = text.substring(idx + 1).trim()
+                if (tail.any { it.isLetterOrDigit() }) {
+                    commaSplitPos = idx + 1
+                    break
+                }
+            }
+            idx++
+        }
+
+        val conjMatch = CONJUNCTION_SPLIT_REGEX.find(text, startIndex = minIndex)
+        val conjSplitPos = conjMatch?.range?.first?.takeIf { pos ->
+            text.substring(pos).trim().any { it.isLetterOrDigit() }
+        }
+
+        val chosenSplitPos = listOfNotNull(commaSplitPos, conjSplitPos).minOrNull() ?: return null
+        val first = text.substring(0, chosenSplitPos).trim()
+        val second = text.substring(chosenSplitPos).trim()
+        if (first.isEmpty() || second.isEmpty()) return null
+        return first to second
     }
 
     /**
@@ -437,14 +539,19 @@ object EmotionTextAnalyzer {
      * (ten sam głos, identyczne tempo i parametry prosodii, brak jawnych pauz) w bloki
      * do [MAX_NEUTRAL_BATCH_LENGTH] (300) znaków, ograniczając wybudzenia CPU i zużycie baterii.
      */
-    private fun mergeNeutralSentenceBatches(items: MutableList<ParagraphSegment>) {
-        var i = 0
+    private fun mergeNeutralSentenceBatches(
+        items: MutableList<ParagraphSegment>,
+        startIndex: Int = 0,
+    ) {
+        var i = startIndex
         while (i < items.lastIndex) {
             val first = items[i]
             val second = items[i + 1]
             val a = first.sentence
             val b = second.sentence
-            val canBatch = !first.isActionPaced &&
+            val canBatch = !first.preventMergeWithNext &&
+                !second.preventMergeWithPrevious &&
+                !first.isActionPaced &&
                 !second.isActionPaced &&
                 !a.isHeading &&
                 !b.isHeading &&
@@ -592,7 +699,7 @@ object EmotionTextAnalyzer {
             if (ch == '.' || ch == '!' || ch == '?' || ch == '…') {
                 var endIdx = i
                 // Wchłoń serię znaków interpunkcyjnych (np. "...", "?!", "!!") oraz zamykające cudzysłowy
-                while (endIdx + 1 < len && paragraph[endIdx + 1] in charArrayOf('.', '!', '?', '…', '”', '"', ')', ']')) {
+                while (endIdx + 1 < len && paragraph[endIdx + 1] in charArrayOf('.', '!', '?', '…', '”', '"', '»', ')', ']')) {
                     endIdx++
                 }
                 // Wchłoń ewentualny znacznik <break> stojący po końcu zdania (także po spacji)
@@ -606,13 +713,15 @@ object EmotionTextAnalyzer {
                 val nextVisibleIdx = skipSpaces(paragraph, endIdx + 1)
 
                 if (nextVisibleIdx < len && shouldSplitSentence(paragraph, i, endIdx, nextVisibleIdx, isEllipsis)) {
-                    val segment = paragraph.substring(start, endIdx + 1).trim()
-                    if (stripAllMarkersAndTags(segment).isNotEmpty()) {
-                        result += segment
+                    if (!isInsideShortClosedInlineQuote(paragraph, start, i)) {
+                        val segment = paragraph.substring(start, endIdx + 1).trim()
+                        if (stripAllMarkersAndTags(segment).isNotEmpty()) {
+                            result += segment
+                        }
+                        start = nextVisibleIdx
+                        i = nextVisibleIdx
+                        continue
                     }
-                    start = nextVisibleIdx
-                    i = nextVisibleIdx
-                    continue
                 }
                 i = endIdx + 1
                 continue
@@ -629,6 +738,24 @@ object EmotionTextAnalyzer {
         return result
     }
 
+    private fun isInsideShortClosedInlineQuote(
+        paragraph: String,
+        segmentStart: Int,
+        punctIdx: Int,
+    ): Boolean {
+        val openersBefore = paragraph.substring(segmentStart, punctIdx).count { it in setOf('„', '«') }
+        val closersBefore = paragraph.substring(segmentStart, punctIdx).count { it in setOf('”', '»') }
+        val asciiQuotesBefore = paragraph.substring(segmentStart, punctIdx).count { it == '"' }
+        val inPolishOrGuillemet = openersBefore > closersBefore
+        val inAsciiQuote = asciiQuotesBefore % 2 == 1
+        if (!inPolishOrGuillemet && !inAsciiQuote) return false
+
+        val expectedCloseChars = if (inPolishOrGuillemet) charArrayOf('”', '»') else charArrayOf('"')
+        val searchLimit = minOf(paragraph.length, punctIdx + 200)
+        val closeIdx = paragraph.indexOfAny(expectedCloseChars, startIndex = punctIdx + 1)
+        return closeIdx in (punctIdx + 1) until searchLimit
+    }
+
     private fun shouldSplitSentence(
         text: String,
         punctStart: Int,
@@ -642,6 +769,9 @@ object EmotionTextAnalyzer {
 
         val punctChar = text[punctStart]
         val nextChar = text[nextVisibleIdx]
+
+        // Nie dziel, jeśli po interpunkcji (np. po zamykającym cudzysłowie) następuje przecinek lub średnik
+        if (nextChar == ',' || nextChar == ';') return false
 
         // Nie dziel liczb dziesiętnych (np. 3.14) ani adresów/skrótów bez spacji
         if (punctChar == '.' && !isEllipsis) {
@@ -660,11 +790,17 @@ object EmotionTextAnalyzer {
         }
 
         // Nie dziel przed polskim inquitem dialogowym typu "— krzyknął strażnik" / "— szepnęła cicho"
-        if (nextChar == '—' || nextChar == '–' || nextChar == '-') {
+        if (nextChar in DIALOGUE_DASHES) {
             val afterDashIdx = skipSpaces(text, nextVisibleIdx + 1)
             if (afterDashIdx < text.length && text[afterDashIdx].isLowerCase()) {
                 return false
             }
+        }
+
+        // Nie dziel, jeśli po zamykającym cudzysłowie ("„...!”", "„...?”", "„....”") zdanie kontynuuje po małej literze
+        val closedWithQuote = (punctStart..punctEnd).any { text[it] in QUOTE_CLOSERS }
+        if (closedWithQuote && nextChar.isLowerCase()) {
+            return false
         }
 
         // Przy wielokropku nie dziel przed słowem pisanym małą literą (kontynuacja myśli)
@@ -672,9 +808,18 @@ object EmotionTextAnalyzer {
             return false
         }
 
-        // Podziel jeśli kolejne zdanie zaczyna się wielką literą, otwarciem dialogu, cyfrą lub tagiem
+        if (nextChar in QUOTE_OPENERS) {
+            var afterQuoteIdx = skipSpaces(text, nextVisibleIdx + 1)
+            while (afterQuoteIdx < text.length && text[afterQuoteIdx] in QUOTE_OPENERS) {
+                afterQuoteIdx = skipSpaces(text, afterQuoteIdx + 1)
+            }
+            return afterQuoteIdx < text.length &&
+                (text[afterQuoteIdx].isUpperCase() || text[afterQuoteIdx].isDigit())
+        }
+
+        // Podziel jeśli kolejne zdanie zaczyna się wielką literą, myślnikiem dialogowym, cyfrą lub tagiem
         return nextChar.isUpperCase() ||
-            nextChar in DIALOGUE_OPENERS ||
+            nextChar in DIALOGUE_DASHES ||
             nextChar == '[' ||
             nextChar == '\uE002' ||
             nextChar.isDigit()

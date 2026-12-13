@@ -87,6 +87,7 @@ fun VoicesSettingsTab(
     onAutoProsodyEnabledChange: (Boolean) -> Unit,
     onExpressionIntensityChange: (Int) -> Unit,
     onPolishNormalizationEnabledChange: (Boolean) -> Unit,
+    onSkipFootnotesAndSeparatorsChange: (Boolean) -> Unit,
     onSmartBatterySaverEnabledChange: (Boolean) -> Unit,
     onLookaheadPrefetchEnabledChange: (Boolean) -> Unit,
     onCustomDictOriginalChange: (String) -> Unit,
@@ -279,6 +280,35 @@ fun VoicesSettingsTab(
                             checked = state.polishNormalizationEnabled,
                             onCheckedChange = onPolishNormalizationEnabledChange,
                             modifier = Modifier.testTag("polish_normalization_switch"),
+                        )
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                "Pomijaj przypisy i separatory ozdobne",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Text(
+                                if (state.skipFootnotesAndSeparators) {
+                                    "Aktywne: usuwa [1], [przyp. ...], gwiazdki przy słowach oraz linie --- / ***"
+                                } else {
+                                    "Wyłączone: odsyłacze i linie ozdobne pozostają w tekście"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = state.skipFootnotesAndSeparators,
+                            onCheckedChange = onSkipFootnotesAndSeparatorsChange,
+                            modifier = Modifier.testTag("skip_footnotes_separators_switch"),
                         )
                     }
 

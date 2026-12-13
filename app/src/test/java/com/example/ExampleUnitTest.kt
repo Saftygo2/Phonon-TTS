@@ -4,14 +4,16 @@ import com.example.data.CustomPronunciationRule
 import com.example.data.PhononBackupData
 import com.example.phonon.AcronymNormalizer
 import com.example.phonon.AudioDsp
+import com.example.phonon.AudioFileExporter
 import com.example.phonon.Emotion
 import com.example.phonon.EmotionTextAnalyzer
 import com.example.phonon.LanguageCatalog
+import com.example.phonon.PlaybackSegmentProgress
 import com.example.phonon.PolishTextNormalizer
 import com.example.phonon.SharedTextHelper
 import com.example.phonon.SonicAudioProcessor
 import com.example.phonon.TextSegmenter
-import com.example.phonon.WavHeaderHelper
+import com.example.service.PhononReaderService
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -700,10 +702,12 @@ class ExampleUnitTest {
         // 3. Długi opis literacki (> 150 znaków, profil NEUTRAL) -> lektorskie zwolnienie 0.96f
         val longNarration = "Stary, drewniany dworek stał na końcu krętej alei otoczonej rozłożystymi lipami, których korony rzucały głębokie cienie na spękane kamienne schody prowadzące do głównych drzwi wejściowych."
         assertTrue(longNarration.length > 150)
-        val longResult = EmotionTextAnalyzer.analyze(longNarration)
-        assertEquals(1, longResult.size)
-        assertEquals(Emotion.NEUTRAL, longResult[0].prosody.emotion)
-        assertEquals(0.96f, longResult[0].prosody.speed, 0.001f)
+        val longResult = EmotionTextAnalyzer.analyze(
+            "Weszliśmy na cichą leśną polanę tuż przed zmierzchem zachodzącego słońca.\n$longNarration",
+        )
+        assertEquals(2, longResult.size)
+        assertEquals(Emotion.NEUTRAL, longResult[1].prosody.emotion)
+        assertEquals(0.96f, longResult[1].prosody.speed, 0.001f)
     }
 
     @Test
@@ -916,22 +920,25 @@ class ExampleUnitTest {
     @Test
     fun emotionTextAnalyzerBatchesConsecutiveNeutralSentencesUpTo300Chars() {
         val s1 = "Pierwsze spokojne zdanie opisujące drogę przez las ma dokładnie dziewięćdziesiąt znaków."
-        val s2 = "Drugie neutralne zdanie o wietrze szumiącym wśród wysokich sosen ma nieco ponad osiemdziesiąt."
-        val s3 = "Trzecie zdanie o małym drewnianym moście nad potokiem spokojnie mieści się jeszcze poniżej limitu."
-        val s4 = "Czwarte zdanie przekracza już trzysta znaków i powinno trafić do kolejnej paczki tekstowej."
+        val s2 = "Drugie neutralne zdanie o wietrze szumiącym wśród wysokich sosen ma ponad sto dziesięć znaków długości tekstu."
+        val s3 = "Trzecie zdanie o małym drewnianym moście nad potokiem ma również ponad sto dziesięć znaków długości tekstu."
+        val s4 = "Czwarte zdanie przekracza już trzysta znaków w jednej paczce i powinno trafić do kolejnego segmentu tekstu."
         val paragraph = "$s1 $s2 $s3 $s4\n"
 
+        // Pierwsze zdanie (s1) jest izolowane jako Fast First-Chunk, a kolejne łączą się do 300 znaków
         val batched = EmotionTextAnalyzer.analyze(
             rawText = paragraph,
             paragraphPauseMs = 300,
             batchNeutralSentences = true,
         )
-        assertEquals(2, batched.size)
-        assertTrue(batched[0].text.length <= EmotionTextAnalyzer.MAX_NEUTRAL_BATCH_LENGTH)
-        assertEquals("$s1 $s2 $s3", batched[0].text)
+        assertEquals(3, batched.size)
+        assertEquals(s1, batched[0].text)
         assertEquals(0, batched[0].prosody.pauseAfterMs)
-        assertEquals(s4, batched[1].text)
-        assertEquals(300, batched[1].prosody.pauseAfterMs)
+        assertTrue(batched[1].text.length <= EmotionTextAnalyzer.MAX_NEUTRAL_BATCH_LENGTH)
+        assertEquals("$s2 $s3", batched[1].text)
+        assertEquals(0, batched[1].prosody.pauseAfterMs)
+        assertEquals(s4, batched[2].text)
+        assertEquals(300, batched[2].prosody.pauseAfterMs)
 
         // Zmiana głosu (dialog) lub emocji (QUESTION) rozdziela paczki
         val mixed = "$s1 Czy na pewno słyszysz ten dziwny dźwięk z tak dalekiej odległości? — Zapytajmy naszego przewodnika — rzekł spokojnie.\n"
@@ -952,6 +959,101 @@ class ExampleUnitTest {
             batchNeutralSentences = false,
         )
         assertEquals(4, unbatched.size)
+    }
+
+    @Test
+    fun emotionTextAnalyzerAppliesFastFirstChunkAfterHeadingAndSplitsLongOpeningSentence() {
+        val s1 = "Pierwsze krótkie zdanie bezpośrednio po tytule rozdziału ma około sześćdziesięciu pięciu znaków."
+        val s2 = "Drugie neutralne zdanie z tego samego akapitu łączy się już z kolejnym zdaniem."
+        val s3 = "Trzecie neutralne zdanie zamykające ten sam akapit."
+        val afterHeading = "Rozdział pierwszy\n$s1 $s2 $s3\n"
+
+        val analyzed = EmotionTextAnalyzer.analyze(
+            rawText = afterHeading,
+            headingPauseMs = 550,
+            paragraphPauseMs = 300,
+            batchNeutralSentences = true,
+        )
+        assertEquals(3, analyzed.size)
+        assertTrue(analyzed[0].isHeading)
+        assertEquals("Rozdział pierwszy.", analyzed[0].text)
+        assertEquals(550, analyzed[0].prosody.pauseAfterMs)
+        // Pierwsze zdanie po tytule pozostaje pojedyncze (brak Smart Batching)
+        assertEquals(s1, analyzed[1].text)
+        assertEquals(0, analyzed[1].prosody.pauseAfterMs)
+        // Od drugiego zdania włącza się paczkowanie neutralnych zdań
+        assertEquals("$s2 $s3", analyzed[2].text)
+        assertEquals(300, analyzed[2].prosody.pauseAfterMs)
+
+        // Pierwsze zdanie po tytule > 140 znaków -> podział na pierwszym przecinku po 80. znaku
+        val longAfterHeading = "Wstęp\n" +
+            "Stary, drewniany dworek stał na końcu niezwykle krętej alei otoczonej rozłożystymi lipami, których gęste korony rzucały głębokie cienie na kamienne schody.\n"
+        val splitComma = EmotionTextAnalyzer.analyze(
+            rawText = longAfterHeading,
+            headingPauseMs = 550,
+            paragraphPauseMs = 300,
+        )
+        assertEquals(3, splitComma.size)
+        assertEquals("Wstęp.", splitComma[0].text)
+        assertEquals(
+            "Stary, drewniany dworek stał na końcu niezwykle krętej alei otoczonej rozłożystymi lipami,",
+            splitComma[1].text,
+        )
+        assertEquals(0, splitComma[1].prosody.pauseAfterMs)
+        assertEquals(0.96f, splitComma[1].prosody.speed, 0.001f)
+        assertEquals(
+            "których gęste korony rzucały głębokie cienie na kamienne schody.",
+            splitComma[2].text,
+        )
+        assertEquals(300, splitComma[2].prosody.pauseAfterMs)
+
+        // Długie pierwsze zdanie bez przecinka po 80. znaku -> podział na pierwszym spójniku po 80. znaku
+        val conjOpening = "Wędrowiec szedł bardzo powoli szeroką kamienistą ścieżką wzdłuż zamarzniętego górskiego potoku oraz rozglądał się uważnie wokół gęstego lasu.\n"
+        val splitConj = EmotionTextAnalyzer.analyze(conjOpening, paragraphPauseMs = 250)
+        assertEquals(2, splitConj.size)
+        assertEquals(
+            "Wędrowiec szedł bardzo powoli szeroką kamienistą ścieżką wzdłuż zamarzniętego górskiego potoku",
+            splitConj[0].text,
+        )
+        assertEquals(0, splitConj[0].prosody.pauseAfterMs)
+        assertEquals("oraz rozglądał się uważnie wokół gęstego lasu.", splitConj[1].text)
+        assertEquals(250, splitConj[1].prosody.pauseAfterMs)
+    }
+
+    @Test
+    fun polishNormalizerHandlesSlashUnitPricesAcrossAllUnitsAndForms() {
+        assertEquals(
+            "jeden złoty dwadzieścia pięć groszy za kilogram",
+            PolishTextNormalizer.normalize("1,25 zł/kg"),
+        )
+        assertEquals(
+            "dwa złote pięćdziesiąt groszy za litr",
+            PolishTextNormalizer.normalize("2,5 zł/l"),
+        )
+        assertEquals(
+            "pięć złotych jeden grosz za sztukę",
+            PolishTextNormalizer.normalize("5,01 zł/szt."),
+        )
+        assertEquals(
+            "dwanaście złotych za metr kwadratowy i osiem złotych za metr sześcienny",
+            PolishTextNormalizer.normalize("12 zł/m² i 8 zł/m³"),
+        )
+        assertEquals(
+            "sto złotych za metr kwadratowy i pięćdziesiąt złotych za metr sześcienny",
+            PolishTextNormalizer.normalize("100 zł/m2 i 50 zł/m3"),
+        )
+        assertEquals(
+            "zero złotych osiemdziesiąt pięć groszy za kilowatogodzinę, cztery złote za dekagram, jeden złoty dwadzieścia groszy za gram, trzy złote za mililitr, siedem złotych za kilometr, dziewięć złotych za metr, dwa złote za centymetr",
+            PolishTextNormalizer.normalize("0,85 zł/kWh, 4 zł/dag, 1,20 zł/g, 3 zł/ml, 7 zł/km, 9 zł/m, 2 zł/cm"),
+        )
+        assertEquals(
+            "dwadzieścia dwa złote za osobę, trzydzieści złotych za osobę, dziewięćdziesiąt dziewięć złotych za miesiąc, osiemdziesiąt złotych za miesiąc, sto pięćdziesiąt złotych za dzień, dwieście złotych za dobę, czterdzieści pięć złotych za godzinę, sześćdziesiąt złotych za godzinę",
+            PolishTextNormalizer.normalize("22 zł/os., 30 zł/osobę, 99 zł/msc., 80 zł/mies., 150 zł/dzień, 200 zł/dobę, 45 zł/godz., 60 zł/h"),
+        )
+        assertEquals(
+            "Cena to dziesięć złotych za sztukę. To bardzo dobra oferta.",
+            PolishTextNormalizer.normalize("Cena to 10 zł/szt. To bardzo dobra oferta."),
+        )
     }
 
     @Test
@@ -991,38 +1093,124 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun wavHeaderHelperBuildsExact44ByteLittleEndianPcm16Header() {
-        val pcmBytes = 48_000L // 1 s mono 16-bit @ 24 kHz
-        val header = WavHeaderHelper.buildWavHeader(
-            pcmDataSizeBytes = pcmBytes,
-            sampleRate = 24000,
-            channels = 1,
-            bitsPerSample = 16,
+    fun audioFileExporterComputesAlignedSlicesAndMonotonicAacTimestamps() {
+        assertEquals(96_000, AudioFileExporter.DEFAULT_AAC_BITRATE_BPS)
+        assertEquals(1, AudioFileExporter.MONO_CHANNEL_COUNT)
+        assertEquals("phonon-tts-audio.m4a", AudioFileExporter.DEFAULT_EXPORT_FILE_NAME)
+        assertEquals("audio/mp4", AudioFileExporter.EXPORT_MIME_TYPE)
+
+        // Monotoniczne znaczniki czasu PTS w mikrosekundach przy 24 kHz
+        assertEquals(0L, AudioFileExporter.computePresentationTimeUs(0L, 24_000))
+        assertEquals(500_000L, AudioFileExporter.computePresentationTimeUs(12_000L, 24_000))
+        assertEquals(1_000_000L, AudioFileExporter.computePresentationTimeUs(24_000L, 24_000))
+
+        // Wyrównanie bufora wejściowego PCM16 do parzystej liczby bajtów (2 bajty/próbka)
+        assertEquals(4096, AudioFileExporter.alignedSliceLength(remainingBytes = 10_000, bufferCapacity = 4097))
+        assertEquals(128, AudioFileExporter.alignedSliceLength(remainingBytes = 128, bufferCapacity = 4096))
+        assertEquals(0, AudioFileExporter.alignedSliceLength(remainingBytes = 100, bufferCapacity = 1))
+    }
+
+    @Test
+    fun quoteContinuityAndDialogueIsolationKeepInlineQuotesInSingleNarrationSegment() {
+        val pressSentence = "Premier stwierdził, że „sytuacja jest stabilna” i zakończył konferencję."
+        val pressSegments = EmotionTextAnalyzer.analyze(pressSentence)
+        assertEquals(1, pressSegments.size)
+        assertFalse(pressSegments[0].isDialogue)
+        assertEquals(
+            "Premier stwierdził, że sytuacja jest stabilna i zakończył konferencję.",
+            PolishTextNormalizer.normalize(pressSegments[0].text),
         )
-        assertEquals(44, header.size)
-        assertEquals("RIFF", String(header, 0, 4, Charsets.US_ASCII))
-        assertEquals("WAVE", String(header, 8, 4, Charsets.US_ASCII))
-        assertEquals("fmt ", String(header, 12, 4, Charsets.US_ASCII))
-        assertEquals("data", String(header, 36, 4, Charsets.US_ASCII))
 
-        fun readIntLe(offset: Int): Int =
-            (header[offset].toInt() and 0xFF) or
-                ((header[offset + 1].toInt() and 0xFF) shl 8) or
-                ((header[offset + 2].toInt() and 0xFF) shl 16) or
-                ((header[offset + 3].toInt() and 0xFF) shl 24)
+        val commaAfterQuote = "Minister powiedział, że „nie ma mowy o podwyżkach”, po czym wyszedł."
+        val commaSegments = EmotionTextAnalyzer.analyze(commaAfterQuote)
+        assertEquals(1, commaSegments.size)
+        assertFalse(commaSegments[0].isDialogue)
+        assertEquals(
+            "Minister powiedział, że nie ma mowy o podwyżkach, po czym wyszedł.",
+            PolishTextNormalizer.normalize(commaSegments[0].text),
+        )
 
-        fun readShortLe(offset: Int): Int =
-            (header[offset].toInt() and 0xFF) or
-                ((header[offset + 1].toInt() and 0xFF) shl 8)
+        val inlineExclamationInNarration = "Powiedział: „Tak. Zróbmy to.” i wyszedł."
+        val inlineExclSegments = EmotionTextAnalyzer.analyze(inlineExclamationInNarration, headingPauseMs = 600)
+        assertEquals(1, inlineExclSegments.size)
+        assertFalse(inlineExclSegments[0].isDialogue)
+        assertFalse(inlineExclSegments[0].isHeading)
 
-        assertEquals(48_036, readIntLe(4))
-        assertEquals(16, readIntLe(16))
-        assertEquals(1, readShortLe(20)) // PCM
-        assertEquals(1, readShortLe(22)) // Mono
-        assertEquals(24_000, readIntLe(24))
-        assertEquals(48_000, readIntLe(28)) // ByteRate
-        assertEquals(2, readShortLe(32)) // BlockAlign
-        assertEquals(16, readShortLe(34)) // BitsPerSample
-        assertEquals(48_000, readIntLe(40))
+        // Pełny akapit zaczynający się od cudzysłowu traktowany jest jako dialog z ciągłością po znakach w cudzysłowie
+        val quotedDialogueExcl = "„Nie wierzę!” — krzyknął."
+        val quotedDiagSegments = EmotionTextAnalyzer.analyze(quotedDialogueExcl)
+        assertEquals(1, quotedDiagSegments.size)
+        assertTrue(quotedDiagSegments[0].isDialogue)
+        assertEquals(Emotion.ANGER, quotedDiagSegments[0].prosody.emotion)
+        assertEquals("Nie wierzę! krzyknął.", PolishTextNormalizer.normalize(quotedDiagSegments[0].text))
+
+        val quotedDialoguePeriod = "„Zrobimy to.” powiedział spokojnie."
+        val quotedPeriodSegments = EmotionTextAnalyzer.analyze(quotedDialoguePeriod)
+        assertEquals(1, quotedPeriodSegments.size)
+        assertTrue(quotedPeriodSegments[0].isDialogue)
+        assertEquals("Zrobimy to. powiedział spokojnie.", PolishTextNormalizer.normalize(quotedPeriodSegments[0].text))
+
+        // Cudzysłów zamykający na końcu zdania nie powoduje traktowania akapitu jako nagłówka
+        val endingQuoteParagraph = "Powiedział cicho: „Nie ma mowy.”\n"
+        val endingQuoteSegments = EmotionTextAnalyzer.analyze(endingQuoteParagraph, headingPauseMs = 700, paragraphPauseMs = 250)
+        assertEquals(1, endingQuoteSegments.size)
+        assertFalse(endingQuoteSegments[0].isHeading)
+        assertEquals(250, endingQuoteSegments[0].prosody.pauseAfterMs)
+    }
+
+    @Test
+    fun footnotesAndOrnamentalSeparatorsFilterAndBackupSerializationWork() {
+        val textWithFootnotes = "Pierwsze badanie[1] potwierdziło wyniki[23] sprzed dekady[przyp. tłum.]. Termin* oraz pojęcie** wyjaśniono dalej."
+        assertEquals(
+            "Pierwsze badanie potwierdziło wyniki sprzed dekady. Termin oraz pojęcie wyjaśniono dalej.",
+            PolishTextNormalizer.normalize(textWithFootnotes, skipFootnotesAndSeparators = true),
+        )
+        assertTrue(
+            PolishTextNormalizer.normalize("Badanie[1] trwa.", skipFootnotesAndSeparators = false).contains("jeden"),
+        )
+
+        val chapterWithSeparators = "Pierwszy akapit.\n***\nDrugi akapit.\n---\nTrzeci akapit."
+        val filteredSegments = EmotionTextAnalyzer.analyze(
+            rawText = chapterWithSeparators,
+            paragraphPauseMs = 320,
+            skipFootnotesAndSeparators = true,
+        )
+        assertEquals(3, filteredSegments.size)
+        assertEquals("Pierwszy akapit.", filteredSegments[0].text)
+        assertEquals(320, filteredSegments[0].prosody.pauseAfterMs)
+        assertEquals("Drugi akapit.", filteredSegments[1].text)
+        assertEquals(320, filteredSegments[1].prosody.pauseAfterMs)
+        assertEquals("Trzeci akapit.", filteredSegments[2].text)
+
+        val unfilteredSegments = EmotionTextAnalyzer.analyze(
+            rawText = "Pierwszy akapit.\n***\nDrugi akapit.",
+            paragraphPauseMs = 320,
+            skipFootnotesAndSeparators = false,
+        )
+        assertEquals(3, unfilteredSegments.size)
+        assertEquals("***.", unfilteredSegments[1].text)
+
+        val backupDisabled = PhononBackupData(skipFootnotesAndSeparators = false)
+        val parsedDisabled = PhononBackupData.fromJson(backupDisabled.toJsonString())
+        assertFalse(parsedDisabled.skipFootnotesAndSeparators)
+
+        val backupDefault = PhononBackupData()
+        val parsedDefault = PhononBackupData.fromJson(backupDefault.toJsonString())
+        assertTrue(parsedDefault.skipFootnotesAndSeparators)
+    }
+
+    @Test
+    fun sleepTimerOptionsFormattingAndSegmentProgressDefaultsAreValid() {
+        assertEquals(listOf(null, 15, 30, 45, 60), PhononReaderService.SLEEP_TIMER_OPTIONS_MINUTES)
+        assertEquals(2000L, PhononReaderService.SLEEP_TIMER_FADE_OUT_MS)
+        assertEquals("00:00", PhononReaderService.formatRemainingTime(0))
+        assertEquals("00:00", PhononReaderService.formatRemainingTime(-5))
+        assertEquals("15:00", PhononReaderService.formatRemainingTime(900))
+        assertEquals("02:05", PhononReaderService.formatRemainingTime(125))
+
+        val idleProgress = PlaybackSegmentProgress()
+        assertEquals(0, idleProgress.currentIndex)
+        assertEquals(0, idleProgress.totalCount)
+        assertEquals("", idleProgress.currentText)
     }
 }
