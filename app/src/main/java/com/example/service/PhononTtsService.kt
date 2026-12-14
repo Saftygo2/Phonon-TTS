@@ -221,6 +221,7 @@ class PhononTtsService : TextToSpeechService() {
                     polishNormalizationEnabled = prefs.polishNormalizationEnabled,
                     customDictionary = customDict,
                     skipFootnotesAndSeparators = prefs.skipFootnotesAndSeparators,
+                    autoEnglishPronunciationEnabled = prefs.autoEnglishPronunciationEnabled,
                     cancelToken = cancelToken,
                     onAudioBytes = { bytes, byteCount ->
                         !isStopped && sendBufferToCallback(callback, bytes, byteCount, maxBuffer, cancelToken)
@@ -251,6 +252,7 @@ class PhononTtsService : TextToSpeechService() {
                         polishNormalizationEnabled = prefs.polishNormalizationEnabled,
                         customDictionary = customDict,
                         skipFootnotesAndSeparators = prefs.skipFootnotesAndSeparators,
+                        autoEnglishPronunciationEnabled = prefs.autoEnglishPronunciationEnabled,
                         cancelToken = cancelToken,
                         onPcm16 = { bytes, byteCount ->
                             !isStopped && sendBufferToCallback(callback, bytes, byteCount, maxBuffer, cancelToken)

@@ -366,6 +366,7 @@ class PhononReaderService : Service() {
                     batchNeutralSentences = prefs.smartBatterySaverEnabled,
                     lookaheadPrefetchEnabled = prefs.lookaheadPrefetchEnabled,
                     skipFootnotesAndSeparators = prefs.skipFootnotesAndSeparators,
+                    autoEnglishPronunciationEnabled = prefs.autoEnglishPronunciationEnabled,
                     cancelToken = nextCancel,
                     pauseToken = nextPause,
                     onSegmentStarted = { segmentText, index, total ->

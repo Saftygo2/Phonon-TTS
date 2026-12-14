@@ -7,6 +7,7 @@ import com.example.phonon.AudioDsp
 import com.example.phonon.AudioFileExporter
 import com.example.phonon.Emotion
 import com.example.phonon.EmotionTextAnalyzer
+import com.example.phonon.EnglishHeuristicTranscriber
 import com.example.phonon.LanguageCatalog
 import com.example.phonon.PlaybackSegmentProgress
 import com.example.phonon.PolishTextNormalizer
@@ -1212,5 +1213,101 @@ class ExampleUnitTest {
         assertEquals(0, idleProgress.currentIndex)
         assertEquals(0, idleProgress.totalCount)
         assertEquals("", idleProgress.currentText)
+    }
+
+    @Test
+    fun expandedLoanwordDictionaryHandlesInflectionsAndProtectsPolishHomonyms() {
+        // Odmiany po apostrofie, dywizie i łączone bezpośrednio
+        assertEquals("Po apdejtu", PolishTextNormalizer.normalize("Po update'u"))
+        assertEquals("Podczas strimingu oraz czytania njusletera.", PolishTextNormalizer.normalize("Podczas streamingu oraz czytania newslettera."))
+        assertEquals("Kupił nowego Ajfona na Blek Frajdeju.", PolishTextNormalizer.normalize("Kupił nowego iPhone'a na Black Friday'u."))
+        assertEquals("Zrobiła szybki mejkap i wyszła z mejkapem.", PolishTextNormalizer.normalize("Zrobiła szybki make-up i wyszła z make-upem."))
+        assertEquals("Nowy spin-of oraz wcześniejsze spin-ofy.", PolishTextNormalizer.normalize("Nowy spin-off oraz wcześniejsze spin-offy."))
+        assertEquals(
+            "W prajm tajm pojawiły się fejk njusy i plot tłist w sołszal midiach.",
+            PolishTextNormalizer.normalize("W prime time pojawiły się fake newsy i plot twist w social mediach."),
+        )
+        assertEquals(
+            "Otwórz setings, sprawdź kukis, daszbord i bekap w klałdzie.",
+            PolishTextNormalizer.normalize("Otwórz settings, sprawdź cookies, dashboard i backup w cloudzie."),
+        )
+        assertEquals(
+            "Ten bag naprawiono przed diplojmentem, a kukis zapisano w brałzerze.",
+            PolishTextNormalizer.normalize("Ten bug naprawiono przed deploymentem, a cookies zapisano w browserze."),
+        )
+        assertEquals(
+            "Frilanser miał dedlajn, miting, brejnstorming i kouczing w kołorkingu.",
+            PolishTextNormalizer.normalize("Freelancer miał deadline, meeting, brainstorming i coaching w coworkingu."),
+        )
+
+        // Ochrona polskich homonimów i nazw własnych (nie mogą zostać zamienione na anglicyzmy)
+        val homonyms = "Nad Bugiem widać wiejskie chaty, duże sale, nową modę oraz starą ratę."
+        assertEquals(homonyms, PolishTextNormalizer.normalize(homonyms))
+    }
+
+    @Test
+    fun englishHeuristicTranscriberHandlesUnknownEnglishAndProtectsPolishWords() {
+        // Słowa o cechach angielskich (zarówno bezpośrednio w transkryberze, jak i przez pełny normalizator)
+        assertEquals("akszyn", EnglishHeuristicTranscriber.transcribeWord("action"))
+        assertEquals("brajt", EnglishHeuristicTranscriber.transcribeWord("bright"))
+        assertEquals("enof", EnglishHeuristicTranscriber.transcribeWord("enough"))
+        assertEquals("szadoł", EnglishHeuristicTranscriber.transcribeWord("shadow"))
+        assertEquals("łajt", EnglishHeuristicTranscriber.transcribeWord("white"))
+        assertEquals("kłik", EnglishHeuristicTranscriber.transcribeWord("quick"))
+        assertEquals("klikabl", EnglishHeuristicTranscriber.transcribeWord("clickable"))
+        assertEquals("darknes", EnglishHeuristicTranscriber.transcribeWord("darkness"))
+        assertEquals("gejt", EnglishHeuristicTranscriber.transcribeWord("gate"))
+        assertEquals("lajn", EnglishHeuristicTranscriber.transcribeWord("line"))
+        assertEquals("mołd", EnglishHeuristicTranscriber.transcribeWord("mode"))
+        assertEquals("kjub", EnglishHeuristicTranscriber.transcribeWord("cube"))
+
+        assertTrue(EnglishHeuristicTranscriber.shouldTranscribe("shadow"))
+        assertTrue(EnglishHeuristicTranscriber.shouldTranscribe("clickable"))
+        assertTrue(EnglishHeuristicTranscriber.shouldTranscribe("darkness"))
+        assertTrue(EnglishHeuristicTranscriber.shouldTranscribe("debugging"))
+
+        val mixed = "Włączył shadow i clickable darkness oraz bright mode."
+        assertEquals("Włączył szadoł i klikabl darknes oraz brajt mołd.", PolishTextNormalizer.normalize(mixed))
+
+        // Rodzime polskie słowa na białej liście ochronnej (w tym ch, sz, cz, rz, ea, -er, -ing)
+        val polishWords = listOf(
+            "chleb", "szkoła", "szkola", "czas", "rzecz", "wszystko", "jeszcze", "może", "moze",
+            "rower", "numer", "teatr", "ocean", "przed", "Szwed", "trening", "parking", "chemia",
+        )
+        for (word in polishWords) {
+            assertFalse("Nie powinien transkrybować polskiego słowa: $word", EnglishHeuristicTranscriber.shouldTranscribe(word))
+        }
+        val polishSentence = "Przed szkołą kupił chleb i pojechał na trening rowerem obok teatru nad ocean."
+        assertEquals(polishSentence, PolishTextNormalizer.normalize(polishSentence))
+    }
+
+    @Test
+    fun loanwordToggleCustomDictionaryProtectionAndBackupSerializationWork() {
+        // Gdy przełącznik jest wyłączony, słowa angielskie pozostają bez transkrypcji słownikowej i heurystycznej
+        assertEquals(
+            "Nowy update, streaming i shadow w ustawieniach.",
+            PolishTextNormalizer.normalize(
+                "Nowy update, streaming i shadow w ustawieniach.",
+                autoEnglishPronunciationEnabled = false,
+            ),
+        )
+
+        // Własny słownik użytkownika ma pierwszeństwo przed regułami angielskimi
+        val custom = mapOf("update" to "aktualizacja")
+        assertEquals(
+            "Pobierz aktualizacja oraz apgrejd.",
+            PolishTextNormalizer.normalize(
+                "Pobierz update oraz upgrade.",
+                customDictionary = custom,
+                autoEnglishPronunciationEnabled = true,
+            ),
+        )
+
+        // Serializacja i deserializacja flagi autoEnglishPronunciationEnabled w kopii zapasowej JSON
+        val backupDisabled = PhononBackupData(autoEnglishPronunciationEnabled = false)
+        assertFalse(PhononBackupData.fromJson(backupDisabled.toJsonString()).autoEnglishPronunciationEnabled)
+
+        val backupDefault = PhononBackupData()
+        assertTrue(PhononBackupData.fromJson(backupDefault.toJsonString()).autoEnglishPronunciationEnabled)
     }
 }

@@ -29,6 +29,7 @@ object PolishTextNormalizer {
         text: String,
         customDictionary: Map<String, String> = emptyMap(),
         skipFootnotesAndSeparators: Boolean = true,
+        autoEnglishPronunciationEnabled: Boolean = true,
     ): String {
         if (text.isBlank()) return text
         var result = if (skipFootnotesAndSeparators) {
@@ -37,6 +38,7 @@ object PolishTextNormalizer {
             text
         }
         if (result.isBlank()) return ""
+        val customProtectedWords = buildCustomProtectedWords(customDictionary)
         result = applyCustomDictionary(result, customDictionary)
         result = UnitAndCurrencyNormalizer.normalizeUnitPrices(result)
         result = WebAndSymbolNormalizer.normalize(result)
@@ -50,13 +52,31 @@ object PolishTextNormalizer {
         result = UnitAndCurrencyNormalizer.normalizeStandaloneNumbers(result)
         result = AbbreviationExpander.normalize(result)
         result = AcronymNormalizer.normalize(result)
-        result = LoanwordPhoneticNormalizer.normalize(result)
+        result = com.example.phonon.LoanwordPhoneticNormalizer.normalize(
+            text = result,
+            autoEnglishEnabled = autoEnglishPronunciationEnabled,
+            protectedWords = customProtectedWords,
+        )
         result = DashAndPauseNormalizer.normalize(result)
         result = ConversationalBreathAndPunctuationNormalizer.normalize(result)
         result = QUOTE_CHARS_REGEX.replace(result, "")
         result = SPACE_BEFORE_PUNCT_CLEANUP_REGEX.replace(result, "$1")
         result = ORPHAN_CONJUNCTION_REGEX.replace(result, "$1 ")
         return MULTI_SPACE_REGEX.replace(result, " ").trim()
+    }
+
+    private fun buildCustomProtectedWords(customDictionary: Map<String, String>): Set<String> {
+        if (customDictionary.isEmpty()) return emptySet()
+        val out = HashSet<String>(customDictionary.size * 2)
+        for (value in customDictionary.values) {
+            val trimmed = value.trim()
+            if (trimmed.isEmpty()) continue
+            out += trimmed.lowercase()
+            for (token in trimmed.split(Regex("""[\s\-.,!?;:()\[\]"'„”«»]+"""))) {
+                if (token.isNotBlank()) out += token.lowercase()
+            }
+        }
+        return out
     }
 
     fun stripFootnotesAndSeparators(text: String): String {
@@ -1355,81 +1375,18 @@ object PolishTextNormalizer {
     }
 
     // -------------------------------------------------------------------------
-    // 8. Słownik fonetyczny anglicyzmów, nazw firm i terminów technologicznych
+    // 8. Słownik fonetyczny anglicyzmów i transkrypcja heurystyczna (delegacja do LoanwordPhoneticNormalizer.kt)
     // -------------------------------------------------------------------------
     object LoanwordPhoneticNormalizer {
-        private data class LoanwordRule(
-            val regex: Regex,
-            val replacement: String,
-            val isUrlSensitiveBrand: Boolean,
-            val forceExactReplacement: Boolean = false,
+        fun normalize(
+            text: String,
+            autoEnglishEnabled: Boolean = true,
+            protectedWords: Set<String> = emptySet(),
+        ): String = com.example.phonon.LoanwordPhoneticNormalizer.normalize(
+            text = text,
+            autoEnglishEnabled = autoEnglishEnabled,
+            protectedWords = protectedWords,
         )
-
-        private val HUGGING_FACE_REGEX = Regex("""(?<!\p{L})Hugging\s+Face(?!\p{L})""", RegexOption.IGNORE_CASE)
-        private val WI_FI_REGEX = Regex("""(?<!\p{L})Wi-Fi(?!\p{L})""", RegexOption.IGNORE_CASE)
-        private val ADJACENT_WEB_TOKEN = setOf("kropka", "ukośnik", "małpa")
-
-        private val RULES: List<LoanwordRule> = listOf(
-            LoanwordRule(HUGGING_FACE_REGEX, "Haging Fejs", isUrlSensitiveBrand = true),
-            LoanwordRule(WI_FI_REGEX, "Łaj-Faj", isUrlSensitiveBrand = false),
-            LoanwordRule(wordRegex("Google"), "Gugl", isUrlSensitiveBrand = true),
-            LoanwordRule(wordRegex("Apple"), "Epl", isUrlSensitiveBrand = true),
-            LoanwordRule(wordRegex("Microsoft"), "Majkrosoft", isUrlSensitiveBrand = true),
-            LoanwordRule(wordRegex("Facebook"), "Fejsbuk", isUrlSensitiveBrand = true),
-            LoanwordRule(wordRegex("YouTube"), "Jutjub", isUrlSensitiveBrand = true),
-            LoanwordRule(wordRegex("iPhone"), "Ajfon", isUrlSensitiveBrand = true, forceExactReplacement = true),
-            LoanwordRule(wordRegex("Android"), "Android", isUrlSensitiveBrand = true),
-            LoanwordRule(wordRegex("Windows"), "Łindołs", isUrlSensitiveBrand = true),
-            LoanwordRule(wordRegex("Linux"), "Linuks", isUrlSensitiveBrand = true),
-            LoanwordRule(wordRegex("ChatGPT"), "Czat Dżi-Pi-Ti", isUrlSensitiveBrand = true, forceExactReplacement = true),
-            LoanwordRule(wordRegex("OpenAI"), "Ołpen Ej-Aj", isUrlSensitiveBrand = true, forceExactReplacement = true),
-            LoanwordRule(wordRegex("Claude"), "Klod", isUrlSensitiveBrand = true),
-            LoanwordRule(wordRegex("Gemini"), "Dżeminaj", isUrlSensitiveBrand = true),
-            LoanwordRule(wordRegex("GitHub"), "Git-Hab", isUrlSensitiveBrand = true),
-            LoanwordRule(wordRegex("Bluetooth"), "Blutuf", isUrlSensitiveBrand = false),
-            LoanwordRule(wordRegex("WiFi"), "Łaj-Faj", isUrlSensitiveBrand = false),
-            LoanwordRule(wordRegex("smartfon"), "smartfon", isUrlSensitiveBrand = false),
-            LoanwordRule(wordRegex("streaming"), "striming", isUrlSensitiveBrand = false),
-            LoanwordRule(wordRegex("podcast"), "podkast", isUrlSensitiveBrand = false),
-            LoanwordRule(wordRegex("startup"), "startap", isUrlSensitiveBrand = false),
-            LoanwordRule(wordRegex("feedback"), "fidbek", isUrlSensitiveBrand = false),
-            LoanwordRule(wordRegex("briefing"), "brifing", isUrlSensitiveBrand = false),
-            LoanwordRule(wordRegex("online"), "onlajn", isUrlSensitiveBrand = false),
-            LoanwordRule(wordRegex("offline"), "oflajn", isUrlSensitiveBrand = false),
-            LoanwordRule(wordRegex("design"), "dizajn", isUrlSensitiveBrand = false),
-            LoanwordRule(wordRegex("software"), "softłer", isUrlSensitiveBrand = false),
-            LoanwordRule(wordRegex("hardware"), "hardłer", isUrlSensitiveBrand = false),
-        )
-
-        private fun wordRegex(word: String): Regex =
-            Regex("""(?<!\p{L})${Regex.escape(word)}(?!\p{L})""", RegexOption.IGNORE_CASE)
-
-        fun normalize(text: String): String {
-            var res = text
-            for (rule in RULES) {
-                res = rule.regex.replace(res) { match ->
-                    if (rule.isUrlSensitiveBrand && isInsideNormalizedWebAddress(res, match.range)) {
-                        return@replace match.value
-                    }
-                    when {
-                        rule.forceExactReplacement -> rule.replacement
-                        match.value.firstOrNull()?.isUpperCase() == true -> rule.replacement
-                        else -> rule.replacement.lowercase()
-                    }
-                }
-            }
-            return res
-        }
-
-        private fun isInsideNormalizedWebAddress(text: String, range: IntRange): Boolean {
-            val before = text.substring(0, range.first).trimEnd()
-            val prevWord = before.substringAfterLast(' ').lowercase()
-            if (prevWord in ADJACENT_WEB_TOKEN) return true
-
-            val after = text.substring(range.last + 1).trimStart()
-            val nextWord = after.substringBefore(' ').trimEnd('.', ',', ';', ':', '!', '?').lowercase()
-            return nextWord in ADJACENT_WEB_TOKEN
-        }
     }
 
     // -------------------------------------------------------------------------

@@ -513,6 +513,7 @@ object PhononEngineManager {
         polishNormalizationEnabled: Boolean = true,
         customDictionary: Map<String, String> = emptyMap(),
         skipFootnotesAndSeparators: Boolean = true,
+        autoEnglishPronunciationEnabled: Boolean = true,
         cancelToken: AtomicBoolean,
         onPcm16: (bytes: ByteArray, byteCount: Int) -> Boolean,
     ): SynthesisMetrics {
@@ -522,7 +523,12 @@ object PhononEngineManager {
             val ready = loadOnFfiThread(modelId, modelDir)
             val tts = loadedTts ?: throw IllegalStateException("Brak załadowanego modelu")
             val finalSegmentText = if (polishNormalizationEnabled && languageIso1 == "pl") {
-                PolishTextNormalizer.normalize(segmentText, customDictionary, skipFootnotesAndSeparators)
+                PolishTextNormalizer.normalize(
+                    text = segmentText,
+                    customDictionary = customDictionary,
+                    skipFootnotesAndSeparators = skipFootnotesAndSeparators,
+                    autoEnglishPronunciationEnabled = autoEnglishPronunciationEnabled,
+                )
             } else if (skipFootnotesAndSeparators) {
                 PolishTextNormalizer.stripFootnotesAndSeparators(segmentText)
             } else {
@@ -597,6 +603,7 @@ object PhononEngineManager {
         polishNormalizationEnabled: Boolean,
         customDictionary: Map<String, String>,
         skipFootnotesAndSeparators: Boolean = true,
+        autoEnglishPronunciationEnabled: Boolean = true,
         cancelToken: AtomicBoolean,
         onAudioBytes: (bytes: ByteArray, byteCount: Int) -> Boolean,
     ) {
@@ -638,6 +645,7 @@ object PhononEngineManager {
                         polishNormalizationEnabled = polishNormalizationEnabled,
                         customDictionary = customDictionary,
                         skipFootnotesAndSeparators = skipFootnotesAndSeparators,
+                        autoEnglishPronunciationEnabled = autoEnglishPronunciationEnabled,
                         cancelToken = cancelToken,
                         producerCancel = producerCancel,
                     ) ?: continue
@@ -714,6 +722,7 @@ object PhononEngineManager {
         batchNeutralSentences: Boolean = true,
         lookaheadPrefetchEnabled: Boolean = true,
         skipFootnotesAndSeparators: Boolean = true,
+        autoEnglishPronunciationEnabled: Boolean = true,
         cancelToken: AtomicBoolean,
         pauseToken: AtomicBoolean = AtomicBoolean(false),
         onSegmentStarted: ((segmentText: String, index: Int, total: Int) -> Unit)? = null,
@@ -764,6 +773,7 @@ object PhononEngineManager {
                         polishNormalizationEnabled = polishNormalizationEnabled,
                         customDictionary = customDictionary,
                         skipFootnotesAndSeparators = skipFootnotesAndSeparators,
+                        autoEnglishPronunciationEnabled = autoEnglishPronunciationEnabled,
                         cancelToken = cancelToken,
                         pauseToken = pauseToken,
                         jumpToken = jumpToken,
@@ -829,7 +839,12 @@ object PhononEngineManager {
                     }
 
                     val spokenText = if (polishNormalizationEnabled && languageIso1 == "pl") {
-                        PolishTextNormalizer.normalize(sentence.text, customDictionary, skipFootnotesAndSeparators)
+                        PolishTextNormalizer.normalize(
+                            text = sentence.text,
+                            customDictionary = customDictionary,
+                            skipFootnotesAndSeparators = skipFootnotesAndSeparators,
+                            autoEnglishPronunciationEnabled = autoEnglishPronunciationEnabled,
+                        )
                     } else if (skipFootnotesAndSeparators) {
                         PolishTextNormalizer.stripFootnotesAndSeparators(sentence.text)
                     } else {
@@ -961,6 +976,7 @@ object PhononEngineManager {
         polishNormalizationEnabled: Boolean,
         customDictionary: Map<String, String>,
         skipFootnotesAndSeparators: Boolean,
+        autoEnglishPronunciationEnabled: Boolean = true,
         cancelToken: AtomicBoolean,
         pauseToken: AtomicBoolean,
         jumpToken: AtomicInteger,
@@ -1044,6 +1060,7 @@ object PhononEngineManager {
                                 polishNormalizationEnabled = polishNormalizationEnabled,
                                 customDictionary = customDictionary,
                                 skipFootnotesAndSeparators = skipFootnotesAndSeparators,
+                                autoEnglishPronunciationEnabled = autoEnglishPronunciationEnabled,
                                 cancelToken = cancelToken,
                                 producerCancel = producerCancel,
                             ) ?: continue
@@ -1242,6 +1259,7 @@ object PhononEngineManager {
         customDictionary: Map<String, String>,
         batchNeutralSentences: Boolean,
         skipFootnotesAndSeparators: Boolean = true,
+        autoEnglishPronunciationEnabled: Boolean = true,
         cacheDir: File,
         cancelToken: AtomicBoolean,
         openOutputStream: () -> OutputStream,
@@ -1282,7 +1300,12 @@ object PhononEngineManager {
                     for (sentence in sentences) {
                         if (cancelToken.get()) break
                         val spokenText = if (polishNormalizationEnabled && languageIso1 == "pl") {
-                            PolishTextNormalizer.normalize(sentence.text, customDictionary, skipFootnotesAndSeparators)
+                            PolishTextNormalizer.normalize(
+                                text = sentence.text,
+                                customDictionary = customDictionary,
+                                skipFootnotesAndSeparators = skipFootnotesAndSeparators,
+                                autoEnglishPronunciationEnabled = autoEnglishPronunciationEnabled,
+                            )
                         } else if (skipFootnotesAndSeparators) {
                             PolishTextNormalizer.stripFootnotesAndSeparators(sentence.text)
                         } else {
@@ -1382,13 +1405,19 @@ object PhononEngineManager {
         polishNormalizationEnabled: Boolean,
         customDictionary: Map<String, String>,
         skipFootnotesAndSeparators: Boolean = true,
+        autoEnglishPronunciationEnabled: Boolean = true,
         cancelToken: AtomicBoolean,
         producerCancel: AtomicBoolean,
     ): AudioSegmentChunk? {
         if (cancelToken.get() || producerCancel.get()) return null
 
         val spokenText = if (polishNormalizationEnabled && languageIso1 == "pl") {
-            PolishTextNormalizer.normalize(sentence.text, customDictionary, skipFootnotesAndSeparators)
+            PolishTextNormalizer.normalize(
+                text = sentence.text,
+                customDictionary = customDictionary,
+                skipFootnotesAndSeparators = skipFootnotesAndSeparators,
+                autoEnglishPronunciationEnabled = autoEnglishPronunciationEnabled,
+            )
         } else if (skipFootnotesAndSeparators) {
             PolishTextNormalizer.stripFootnotesAndSeparators(sentence.text)
         } else {

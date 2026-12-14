@@ -87,6 +87,7 @@ fun VoicesSettingsTab(
     onAutoProsodyEnabledChange: (Boolean) -> Unit,
     onExpressionIntensityChange: (Int) -> Unit,
     onPolishNormalizationEnabledChange: (Boolean) -> Unit,
+    onAutoEnglishPronunciationEnabledChange: (Boolean) -> Unit,
     onSkipFootnotesAndSeparatorsChange: (Boolean) -> Unit,
     onSmartBatterySaverEnabledChange: (Boolean) -> Unit,
     onLookaheadPrefetchEnabledChange: (Boolean) -> Unit,
@@ -280,6 +281,36 @@ fun VoicesSettingsTab(
                             checked = state.polishNormalizationEnabled,
                             onCheckedChange = onPolishNormalizationEnabledChange,
                             modifier = Modifier.testTag("polish_normalization_switch"),
+                        )
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                "Automatyczna wymowa słów angielskich w polskim tekście",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Text(
+                                if (state.autoEnglishPronunciationEnabled && state.polishNormalizationEnabled) {
+                                    "Aktywna: słownik ponad 220 anglicyzmów z odmianą oraz heurystyka fonetyczna"
+                                } else {
+                                    "Wyłączona: zapożyczenia angielskie bez własnych reguł pozostają bez zmian"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = state.autoEnglishPronunciationEnabled,
+                            onCheckedChange = onAutoEnglishPronunciationEnabledChange,
+                            enabled = state.polishNormalizationEnabled,
+                            modifier = Modifier.testTag("auto_english_pronunciation_switch"),
                         )
                     }
 

@@ -64,6 +64,7 @@ data class PhononUiState(
     val smartBatterySaverEnabled: Boolean = true,
     val lookaheadPrefetchEnabled: Boolean = true,
     val skipFootnotesAndSeparators: Boolean = true,
+    val autoEnglishPronunciationEnabled: Boolean = true,
     val customDictionary: List<CustomPronunciationRule> = emptyList(),
     val customDictOriginalInput: String = "",
     val customDictPhoneticInput: String = "",
@@ -232,6 +233,7 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
                         smartBatterySaverEnabled = prefs.smartBatterySaverEnabled,
                         lookaheadPrefetchEnabled = prefs.lookaheadPrefetchEnabled,
                         skipFootnotesAndSeparators = prefs.skipFootnotesAndSeparators,
+                        autoEnglishPronunciationEnabled = prefs.autoEnglishPronunciationEnabled,
                         customDictionary = prefs.customDictionary,
                         catalogVoices = cachedVoices,
                     )
@@ -379,6 +381,11 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
     fun updateSkipFootnotesAndSeparators(enabled: Boolean) {
         _uiState.update { it.copy(skipFootnotesAndSeparators = enabled) }
         viewModelScope.launch { settingsStore.setSkipFootnotesAndSeparators(enabled) }
+    }
+
+    fun updateAutoEnglishPronunciationEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(autoEnglishPronunciationEnabled = enabled) }
+        viewModelScope.launch { settingsStore.setAutoEnglishPronunciationEnabled(enabled) }
     }
 
     fun updateCustomDictOriginalInput(value: String) {
@@ -571,6 +578,7 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
                         customDictionary = state.customDictionary.associate { it.original to it.phonetic },
                         batchNeutralSentences = state.smartBatterySaverEnabled,
                         skipFootnotesAndSeparators = state.skipFootnotesAndSeparators,
+                        autoEnglishPronunciationEnabled = state.autoEnglishPronunciationEnabled,
                         cacheDir = app.cacheDir,
                         cancelToken = cancelToken,
                         openOutputStream = {
@@ -686,6 +694,7 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
                     batchNeutralSentences = stateSnapshot.smartBatterySaverEnabled,
                     lookaheadPrefetchEnabled = stateSnapshot.lookaheadPrefetchEnabled,
                     skipFootnotesAndSeparators = stateSnapshot.skipFootnotesAndSeparators,
+                    autoEnglishPronunciationEnabled = stateSnapshot.autoEnglishPronunciationEnabled,
                     cancelToken = token,
                 )
                 _uiState.update { it.copy(lastMetrics = metrics) }

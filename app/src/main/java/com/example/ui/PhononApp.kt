@@ -349,6 +349,7 @@ fun PhononApp(
                                 onAutoProsodyEnabledChange = viewModel::updateAutoProsodyEnabled,
                                 onExpressionIntensityChange = viewModel::updateExpressionIntensityPercent,
                                 onPolishNormalizationEnabledChange = viewModel::updatePolishNormalizationEnabled,
+                                onAutoEnglishPronunciationEnabledChange = viewModel::updateAutoEnglishPronunciationEnabled,
                                 onSkipFootnotesAndSeparatorsChange = viewModel::updateSkipFootnotesAndSeparators,
                                 onSmartBatterySaverEnabledChange = viewModel::updateSmartBatterySaverEnabled,
                                 onLookaheadPrefetchEnabledChange = viewModel::updateLookaheadPrefetchEnabled,
