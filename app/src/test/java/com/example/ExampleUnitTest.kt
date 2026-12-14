@@ -7,7 +7,6 @@ import com.example.phonon.AudioDsp
 import com.example.phonon.AudioFileExporter
 import com.example.phonon.Emotion
 import com.example.phonon.EmotionTextAnalyzer
-import com.example.phonon.EnglishHeuristicTranscriber
 import com.example.phonon.LanguageCatalog
 import com.example.phonon.PlaybackSegmentProgress
 import com.example.phonon.PolishTextNormalizer
@@ -355,7 +354,7 @@ class ExampleUnitTest {
             PolishTextNormalizer.normalize("prof. dr inż. mgr św. gen. płk kpt."),
         )
         assertEquals(
-            "pięć tysięcy dwa milionów trzy miliardów",
+            "pięć tysięcy dwa miliony trzy miliardy",
             PolishTextNormalizer.normalize("5 tys. 2 mln 3 mld"),
         )
     }
@@ -712,13 +711,11 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun polishNormalizerAddsConversationalHesitationPausesAndStabilizesPunctuation() {
-        assertEquals("Hmm... nie wiem.", PolishTextNormalizer.normalize("Hmm nie wiem."))
-        assertEquals("Eee... zapomniałem o tym.", PolishTextNormalizer.normalize("— Eee zapomniałem o tym."))
-        assertEquals(
-            "No cóż... musimy iść. Wiesz... to ważne. Słuchaj... poczekaj. Chwileczkę... sprawdzę. Zaraz... wracam. Cóż... stało się.",
-            PolishTextNormalizer.normalize("No cóż musimy iść. Wiesz to ważne. Słuchaj poczekaj. Chwileczkę sprawdzę. Zaraz wracam. Cóż stało się."),
-        )
+    fun polishNormalizerKeepsInterjectionsAndStabilizesPunctuation() {
+        assertEquals("Hmm nie wiem.", PolishTextNormalizer.normalize("Hmm nie wiem."))
+        assertEquals("Eee zapomniałem o tym.", PolishTextNormalizer.normalize("— Eee zapomniałem o tym."))
+        // Bez sztucznych zawahań: tekst autora pozostaje bez zmian
+        assertEquals("Wiesz to ważne. Zaraz wracam.", PolishTextNormalizer.normalize("Wiesz to ważne. Zaraz wracam."))
         // Gdy interpunkcja już istnieje, nie dubluje wielokropka
         assertEquals("Hmm, nie wiem. Słuchaj! To ważne.", PolishTextNormalizer.normalize("Hmm, nie wiem. Słuchaj! To ważne."))
         // Normalizacja wielokrotnych znaków interpunkcyjnych
@@ -1243,42 +1240,6 @@ class ExampleUnitTest {
         // Ochrona polskich homonimów i nazw własnych (nie mogą zostać zamienione na anglicyzmy)
         val homonyms = "Nad Bugiem widać wiejskie chaty, duże sale, nową modę oraz starą ratę."
         assertEquals(homonyms, PolishTextNormalizer.normalize(homonyms))
-    }
-
-    @Test
-    fun englishHeuristicTranscriberHandlesUnknownEnglishAndProtectsPolishWords() {
-        // Słowa o cechach angielskich (zarówno bezpośrednio w transkryberze, jak i przez pełny normalizator)
-        assertEquals("akszyn", EnglishHeuristicTranscriber.transcribeWord("action"))
-        assertEquals("brajt", EnglishHeuristicTranscriber.transcribeWord("bright"))
-        assertEquals("enof", EnglishHeuristicTranscriber.transcribeWord("enough"))
-        assertEquals("szadoł", EnglishHeuristicTranscriber.transcribeWord("shadow"))
-        assertEquals("łajt", EnglishHeuristicTranscriber.transcribeWord("white"))
-        assertEquals("kłik", EnglishHeuristicTranscriber.transcribeWord("quick"))
-        assertEquals("klikabl", EnglishHeuristicTranscriber.transcribeWord("clickable"))
-        assertEquals("darknes", EnglishHeuristicTranscriber.transcribeWord("darkness"))
-        assertEquals("gejt", EnglishHeuristicTranscriber.transcribeWord("gate"))
-        assertEquals("lajn", EnglishHeuristicTranscriber.transcribeWord("line"))
-        assertEquals("mołd", EnglishHeuristicTranscriber.transcribeWord("mode"))
-        assertEquals("kjub", EnglishHeuristicTranscriber.transcribeWord("cube"))
-
-        assertTrue(EnglishHeuristicTranscriber.shouldTranscribe("shadow"))
-        assertTrue(EnglishHeuristicTranscriber.shouldTranscribe("clickable"))
-        assertTrue(EnglishHeuristicTranscriber.shouldTranscribe("darkness"))
-        assertTrue(EnglishHeuristicTranscriber.shouldTranscribe("debugging"))
-
-        val mixed = "Włączył shadow i clickable darkness oraz bright mode."
-        assertEquals("Włączył szadoł i klikabl darknes oraz brajt mołd.", PolishTextNormalizer.normalize(mixed))
-
-        // Rodzime polskie słowa na białej liście ochronnej (w tym ch, sz, cz, rz, ea, -er, -ing)
-        val polishWords = listOf(
-            "chleb", "szkoła", "szkola", "czas", "rzecz", "wszystko", "jeszcze", "może", "moze",
-            "rower", "numer", "teatr", "ocean", "przed", "Szwed", "trening", "parking", "chemia",
-        )
-        for (word in polishWords) {
-            assertFalse("Nie powinien transkrybować polskiego słowa: $word", EnglishHeuristicTranscriber.shouldTranscribe(word))
-        }
-        val polishSentence = "Przed szkołą kupił chleb i pojechał na trening rowerem obok teatru nad ocean."
-        assertEquals(polishSentence, PolishTextNormalizer.normalize(polishSentence))
     }
 
     @Test

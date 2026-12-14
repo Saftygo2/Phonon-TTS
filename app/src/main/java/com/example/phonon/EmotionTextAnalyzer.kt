@@ -35,6 +35,7 @@ object EmotionTextAnalyzer {
     const val DEFAULT_SENTENCE_PAUSE_MS = 0
     const val DEFAULT_EXPRESSION_INTENSITY_PERCENT = 100
     const val MIN_SEGMENT_LENGTH = 40
+    const val MIN_WRAPPED_LINE_LENGTH = 40
     const val MAX_NEUTRAL_BATCH_LENGTH = 300
     const val FAST_FIRST_CHUNK_MAX_LENGTH = 140
     const val FAST_FIRST_CHUNK_SPLIT_MIN_INDEX = 80
@@ -200,7 +201,7 @@ object EmotionTextAnalyzer {
             .trimEnd { it == ' ' || it == '\t' }
             .let { it.endsWith('\n') || it.endsWith('\r') || it.endsWith("</p>", ignoreCase = true) }
 
-        val prepared = preprocessSsmlToInternalMarkers(rawText)
+        val prepared = joinWrappedLines(preprocessSsmlToInternalMarkers(rawText))
         val rawParagraphs = prepared
             .split(LINE_SPLIT_REGEX)
             .map { it.trim() }
@@ -581,6 +582,31 @@ object EmotionTextAnalyzer {
         Emotion.JOY -> 2
         Emotion.QUESTION -> 1
         Emotion.NEUTRAL -> 0
+    }
+
+    /**
+     * Skleja wiersze złamane w środku zdania (PDF, e-booki). Łączy tylko długie wiersze lub
+     * zakończone przecinkiem, gdy następny zaczyna się małą literą, więc krótkie listy zostają.
+     */
+    private fun joinWrappedLines(text: String): String {
+        val out = ArrayList<String>()
+        var previousLineLength = 0
+        for (raw in text.split('\n')) {
+            val line = raw.trim()
+            val previous = out.lastOrNull().orEmpty()
+            val wrapped = previous.isNotEmpty() &&
+                line.firstOrNull()?.isLowerCase() == true &&
+                (previousLineLength >= MIN_WRAPPED_LINE_LENGTH || previous.endsWith(',')) &&
+                previous.trimEnd { it in QUOTE_CLOSERS || it == ')' }.lastOrNull() !in SENTENCE_ENDINGS
+            if (wrapped) {
+                val hyphenated = previous.length > 1 && previous.last() == '-' && previous[previous.length - 2].isLetter()
+                out[out.lastIndex] = if (hyphenated) previous.dropLast(1) + line else "$previous $line"
+            } else {
+                out += line
+            }
+            previousLineLength = line.length
+        }
+        return out.joinToString("\n")
     }
 
     private fun preprocessSsmlToInternalMarkers(input: String): String {

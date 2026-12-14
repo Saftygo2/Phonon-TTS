@@ -40,9 +40,11 @@ object PolishTextNormalizer {
         if (result.isBlank()) return ""
         val customProtectedWords = buildCustomProtectedWords(customDictionary)
         result = applyCustomDictionary(result, customDictionary)
+        result = PolishContextFixes.beforeNumbers(result)
         result = UnitAndCurrencyNormalizer.normalizeUnitPrices(result)
         result = WebAndSymbolNormalizer.normalize(result)
         result = DateAndNumberNormalizer.normalize(result)
+        result = PolishContextFixes.afterDates(result)
         result = RomanNumeralNormalizer.normalize(result)
         result = PrepositionalOrdinalNormalizer.normalize(result)
         result = OrdinalNumberNormalizer.normalize(result)
@@ -290,16 +292,8 @@ object PolishTextNormalizer {
             Regex("""(?<!\p{L})ub\.""", RegexOption.IGNORE_CASE) to "ubiegłego",
             Regex("""(?<!\p{L})cz\.""", RegexOption.IGNORE_CASE) to "część",
             Regex("""(?<!\p{L})rozdz\.""", RegexOption.IGNORE_CASE) to "rozdział",
-            Regex("""(?<!\p{L})str\.""", RegexOption.IGNORE_CASE) to "strona",
-            Regex("""(?<!\p{L})rys\.""", RegexOption.IGNORE_CASE) to "rysunek",
-            Regex("""(?<!\p{L})tab\.""", RegexOption.IGNORE_CASE) to "tabela",
-            Regex("""(?<!\p{L})art\.""", RegexOption.IGNORE_CASE) to "artykuł",
-            Regex("""(?<!\p{L})ust\.""", RegexOption.IGNORE_CASE) to "ustęp",
-            Regex("""(?<!\p{L})par\.""", RegexOption.IGNORE_CASE) to "paragraf",
-            Regex("""(?<!\p{L})ok\.""", RegexOption.IGNORE_CASE) to "około",
             Regex("""(?<!\p{L})ul\.""", RegexOption.IGNORE_CASE) to "ulica",
             Regex("""(?<!\p{L})al\.""", RegexOption.IGNORE_CASE) to "aleja",
-            Regex("""(?<!\p{L})os\.""", RegexOption.IGNORE_CASE) to "osiedle",
             Regex("""(?<!\p{L})prof\.""", RegexOption.IGNORE_CASE) to "profesor",
             Regex("""(?<!\p{L})inż\.""", RegexOption.IGNORE_CASE) to "inżynier",
             Regex("""(?<!\p{L})św\.""", RegexOption.IGNORE_CASE) to "święty",
@@ -703,7 +697,9 @@ object PolishTextNormalizer {
                 }
 
                 val useOblique = prep.isNotEmpty()
-                val hourWord = if (useOblique) {
+                val hourWord = if (prep.equals("przed", ignoreCase = true)) {
+                    PolishNumberWords.ordinalUpTo999FeminineAccusative(hour)
+                } else if (useOblique) {
                     PolishNumberWords.ordinalFeminineOblique(hour)
                 } else {
                     PolishNumberWords.ordinalFeminineNominative(hour)
@@ -1406,29 +1402,16 @@ object PolishTextNormalizer {
     }
 
     // -------------------------------------------------------------------------
-    // 10. Naturalne wahanie (partykuły namysłu) oraz stabilizacja interpunkcji
+    // 10. Stabilizacja interpunkcji
     // -------------------------------------------------------------------------
     object ConversationalBreathAndPunctuationNormalizer {
-        private val LEADING_HESITATION_REGEX = Regex(
-            """^(\s*[„"«]?\s*)(No\s+cóż|Chwileczkę|Słuchaj|Wiesz|Zaraz|Cóż|Hmm+|Eee+)\s+(?=[^\s.,!?;:…—–-])""",
-            RegexOption.IGNORE_CASE,
-        )
-        private val SENTENCE_START_HESITATION_REGEX = Regex(
-            """((?:(?<!\.)\.|[!?…])\s+[„"«]?)(No\s+cóż|Chwileczkę|Słuchaj|Wiesz|Zaraz|Cóż|Hmm+|Eee+)\s+(?=[^\s.,!?;:…—–-])""",
-        )
         private val MIXED_QUESTION_EXCLAMATION_REGEX = Regex("""(?:[?!]*\?[?!]+|[?!]+\?[?!]*)""")
         private val MULTI_EXCLAMATION_REGEX = Regex("""!{2,}""")
         private val MULTI_DOTS_REGEX = Regex("""\.{2,}""")
         private val MULTI_UNICODE_ELLIPSIS_REGEX = Regex("""…{2,}""")
 
         fun normalize(text: String): String {
-            var res = LEADING_HESITATION_REGEX.replace(text) { match ->
-                "${match.groupValues[1]}${match.groupValues[2]}... "
-            }
-            res = SENTENCE_START_HESITATION_REGEX.replace(res) { match ->
-                "${match.groupValues[1]}${match.groupValues[2]}... "
-            }
-            res = MIXED_QUESTION_EXCLAMATION_REGEX.replace(res, "?")
+            var res = MIXED_QUESTION_EXCLAMATION_REGEX.replace(text, "?")
             res = MULTI_EXCLAMATION_REGEX.replace(res, "!")
             res = MULTI_DOTS_REGEX.replace(res, "...")
             res = MULTI_UNICODE_ELLIPSIS_REGEX.replace(res, "…")

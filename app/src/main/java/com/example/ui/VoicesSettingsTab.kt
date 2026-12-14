@@ -298,7 +298,7 @@ fun VoicesSettingsTab(
                             )
                             Text(
                                 if (state.autoEnglishPronunciationEnabled && state.polishNormalizationEnabled) {
-                                    "Aktywna: słownik ponad 220 anglicyzmów z odmianą oraz heurystyka fonetyczna"
+                                    "Aktywna: słownik ponad 220 anglicyzmów z odmianą"
                                 } else {
                                     "Wyłączona: zapożyczenia angielskie bez własnych reguł pozostają bez zmian"
                                 },

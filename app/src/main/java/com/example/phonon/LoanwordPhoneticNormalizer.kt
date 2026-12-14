@@ -4,13 +4,9 @@ package com.example.phonon
  * Rozbudowany normalizator fonetyczny zapożyczeń angielskich, nazw marek, produktów
  * oraz nieznanych wyrazów o pisowni angielskiej wplecionych w tekst polski.
  *
- * Składa się z dwóch warstw:
- * 1. Słownik fonetyczny (220+ haseł wielo- i jednowyrazowych) z obsługą polskich końcówek
- *    fleksyjnych po apostrofie, dywizie oraz łączonych bezpośrednio z tematem (np. `update'u`,
- *    `streamingu`, `newslettera`, `iPhone'a`, `Black Friday`).
- * 2. [EnglishHeuristicTranscriber] — algorytmiczny transkryber fonetyczny dla nieznanych słów
- *    ASCII o wyraźnych cechach pisowni angielskiej, z białą listą ochronną dla rodzimych
- *    polskich wyrazów (m.in. zawierających `ch` lub `sz`).
+ * Działa wyłącznie słownikowo: słownik fonetyczny (220+ haseł wielo- i jednowyrazowych)
+ * z obsługą polskich końcówek fleksyjnych po apostrofie, dywizie oraz łączonych bezpośrednio
+ * z tematem (np. `update'u`, `streamingu`, `newslettera`, `iPhone'a`, `Black Friday`).
  */
 object LoanwordPhoneticNormalizer {
     private const val MARK_START = "\uE000"
@@ -529,6 +525,11 @@ object LoanwordPhoneticNormalizer {
             }
         }
 
+        // 1c. Całe zwroty angielskie ("thank you", "see you tomorrow")
+        res = transformUnprotectedGaps(res) { gap, _, _ ->
+            EnglishPhraseTranscriber.transcribe(gap, protectedWords) { "$MARK_START$it$MARK_END" }
+        }
+
         // 2. Słownik jednowyrazowych anglicyzmów z obsługą apostrofu, dywizu i polskich końcówek
         //    (wykonywany wyłącznie na niechronionych fragmentach poza dopasowaniami z kroku 1)
         res = transformUnprotectedGaps(res) { gap, markedText, gapOffset ->
@@ -550,22 +551,8 @@ object LoanwordPhoneticNormalizer {
             }
         }
 
-        // 3. Algorytmiczny transkryber fonetyczny dla nieznanych słów o pisowni angielskiej
-        val out = StringBuilder(res.length + 32)
-        var cursor = 0
-        for (protectedMatch in PROTECTED_SPAN_REGEX.findAll(res)) {
-            if (protectedMatch.range.first > cursor) {
-                val gap = res.substring(cursor, protectedMatch.range.first)
-                out.append(transcribeUnprotectedGap(gap, res, cursor, protectedWords))
-            }
-            out.append(protectedMatch.value.removePrefix(MARK_START).removeSuffix(MARK_END))
-            cursor = protectedMatch.range.last + 1
-        }
-        if (cursor < res.length) {
-            val tail = res.substring(cursor)
-            out.append(transcribeUnprotectedGap(tail, res, cursor, protectedWords))
-        }
-        return out.toString()
+        // Słów spoza słownika celowo nie zgadujemy: heurystyka psuła polskie wyrazy bez ogonków
+        return STRAY_MARKERS_REGEX.replace(res, "")
     }
 
     private inline fun transformUnprotectedGaps(
@@ -653,41 +640,6 @@ object LoanwordPhoneticNormalizer {
 
     private fun isWebSafeContext(rawStem: String): Boolean = rawStem.isNotEmpty()
 
-    private fun transcribeUnprotectedGap(
-        gap: String,
-        fullMarkedText: String,
-        gapOffsetInMarked: Int,
-        protectedWords: Set<String>,
-    ): String {
-        return TOKEN_WITH_OPTIONAL_INFLECTION_REGEX.replace(gap) { match ->
-            val globalRange = (gapOffsetInMarked + match.range.first)..(gapOffsetInMarked + match.range.last)
-            if (isInsideNormalizedWebAddress(fullMarkedText, globalRange)) {
-                return@replace match.value
-            }
-            // Nie dotykaj członów złączonych dywizem z cyframi lub adresem (np. gradium-ai, xn-ptts, arm64-v8a)
-            val prevChar = fullMarkedText.getOrNull(globalRange.first - 1)
-            val nextChar = fullMarkedText.getOrNull(globalRange.last + 1)
-            if (prevChar == '-' || nextChar == '-') {
-                return@replace match.value
-            }
-
-            val rawStem = match.groupValues[1]
-            val explicitSuffix = match.groupValues[2]
-            if (rawStem.lowercase() in protectedWords || match.value.lowercase() in protectedWords) {
-                return@replace match.value
-            }
-            if (!EnglishHeuristicTranscriber.shouldTranscribe(rawStem)) {
-                return@replace match.value
-            }
-            val transcribed = EnglishHeuristicTranscriber.transcribeWord(rawStem)
-            if (explicitSuffix.isNotEmpty()) {
-                appendPolishSuffix(transcribed, explicitSuffix)
-            } else {
-                transcribed
-            }
-        }
-    }
-
     private fun isInsideNormalizedWebAddress(text: String, range: IntRange): Boolean {
         val before = text.substring(0, range.first)
             .replace(MARK_START, "")
@@ -702,205 +654,5 @@ object LoanwordPhoneticNormalizer {
             .trimStart()
         val nextWord = after.substringBefore(' ').trimEnd('.', ',', ';', ':', '!', '?').lowercase()
         return nextWord in ADJACENT_WEB_TOKEN
-    }
-}
-
-/**
- * Algorytmiczny transkryber fonetyczny dla nieznanych wyrazów ASCII o wyraźnych cechach
- * pisowni angielskiej (np. `phishing`, `shadow`, `refactoring`, `bright`, `clickable`, `gate`).
- */
-object EnglishHeuristicTranscriber {
-    private val ASCII_LETTERS_ONLY_REGEX = Regex("^[A-Za-z]+$")
-    private val POLISH_CHARS_REGEX = Regex("[ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]")
-
-    private val STRONG_ENGLISH_MARKERS_REGEX = Regex(
-        "(q|v|x|sh|th|wh|ph|oo|ee|ea|ou|igh|tion|sion|ture|ness|able)",
-        RegexOption.IGNORE_CASE,
-    )
-    private val ENGLISH_SUFFIX_TRIGGER_REGEX = Regex(
-        "^(?:[a-z]{3,})(?:ing|ed|er)$",
-        RegexOption.IGNORE_CASE,
-    )
-    private val ENGLISH_STEM_TRAITS_REGEX = Regex(
-        "(q|v|x|w|y|sh|th|wh|ph|ck|tch|dge|oo|ee|ea|ou|ow|ai|ay|oa|au|aw|igh|qu|bb|dd|ff|gg|ll|mm|nn|pp|rr|ss|tt|[aiou][bcdfghjklmnpqrstvwxz]e)",
-        RegexOption.IGNORE_CASE,
-    )
-
-    // Biała lista polskich słów ochronnych (szczególnie zawierających ch, sz, cz, rz, ea, -er, -ed, -ing)
-    private val POLISH_PROTECTIVE_WHITELIST: Set<String> = setOf(
-        // Wyrazy z przykładu i najczęstsze polskie słowa z ch / sz / cz / rz (z i bez ogonków)
-        "chleb", "chleba", "chlebie", "chlebem", "szkola", "szkoła", "szkoly", "szkole", "szkolny",
-        "czas", "czasu", "czasem", "czasy", "czasie", "rzecz", "rzeczy", "rzecza", "rzeczą",
-        "wszystko", "wszystkie", "wszystkich", "wszystkim", "wszystkimi", "jeszcze", "moze", "może",
-        "wszedzie", "szczescie", "szuka", "szukac", "szybko", "szyba", "szafa", "szansa", "szef",
-        "szereg", "szeroko", "szkoda", "szklanka", "szpital", "sztuka", "szum", "szczyt", "szczegol",
-        "szczery", "chce", "chcial", "chcemy", "chetnie", "chwila", "chwile", "chodzic", "chodzi",
-        "choroba", "chory", "chroni", "chyba", "echo", "kuchnia", "dach", "ruch", "duch", "sluch",
-        "strach", "smiech", "zapach", "grzech", "pech", "wiersz", "marsz", "kosz", "tusz", "mysz",
-        "plusz", "kapelusz", "uszy", "dusza", "cisza", "kasza", "nisza", "grusza", "puszka", "muszka",
-        "poduszka", "koszula", "koszyk", "pisze", "piszesz", "slusznie", "proszek", "prosze",
-        "przepraszam", "przeciez", "rzeczywiscie", "przeszlo", "przeszedl", "wszedl", "szedl",
-        "zniszczy", "wykorzysta", "korzysta", "towarzystwo", "panstwo", "mieszkanie", "mieszkaniec",
-        "czlowiek", "czym", "czemu", "czesto", "czesci", "czesc", "cztery", "czwartek", "czeka",
-        "czekac", "czuje", "czysty", "czytanie", "czytac", "czytelnik", "schody", "schemat",
-        "szwed", "szweda", "szwedzi", "szuler", "szlager", "szpaler", "szkuner", "szyper", "cheder", "chaber",
-        // Polskie słowa z ea / oo / ch / -er / -ed / -ing / v / q / x
-        "teatr", "teatru", "teatrze", "teatralny", "ocean", "oceanu", "oceanie", "oceanow",
-        "ideal", "idealu", "real", "realny", "realnie", "realizacja", "idea", "kreator",
-        "reakcja", "reakcje", "reakcji", "kooperacja", "koordynacja", "koordynator", "zoologia",
-        "chemia", "mechanik", "mechanika", "technikum", "technika", "chirurg", "chaos", "charakter",
-        "psychologia", "architekt", "archiwum", "rower", "numer", "ser", "papier", "premier", "kurier",
-        "lakier", "bankier", "oficer", "trener", "kelner", "partner", "reporter", "monter", "skuter",
-        "komputer", "serwer", "laser", "mikser", "toster", "kater", "liter", "krater", "plaster",
-        "sweter", "minister", "kanclerz", "fryzjer", "skaner", "klaster", "poster", "lider", "bajer",
-        "przed", "obed", "siedem", "kiedy", "wiedza", "bieda", "niebo", "wiosna", "wieczor",
-        "trening", "parking", "doping", "ranking", "monitoring", "smoking", "ring", "king",
-        "szoping", "bowling", "curling", "sparring", "carving", "rafting", "peeling", "trolling",
-        "katering", "controlling", "video", "audio", "radio", "studio", "taxi", "max", "mix", "lux",
-        "extra", "ekstra", "index", "indeks", "lex", "rex", "vox", "quorum", "quasi", "status", "quo",
-        "via", "vice", "versus", "veto", "weto", "viola", "willa", "visa", "wiza",
-        "eee", "eeee", "hmm", "mmm", "aaa", "ooo", "uuu",
-    )
-
-    private val POLISH_DIGRAPH_REJECT_REGEX = Regex("(sz|cz|rz|dz)", RegexOption.IGNORE_CASE)
-
-    // Wzorce kaskady transkrypcji angielsko -> polskiej
-    private val OUGH_REGEX = Regex("ough")
-    private val IGH_REGEX = Regex("igh")
-    private val TION_SION_REGEX = Regex("(?:tion|sion)")
-    private val TURE_REGEX = Regex("ture")
-    private val ABLE_END_REGEX = Regex("able$")
-    private val NESS_END_REGEX = Regex("ness$")
-    private val DGE_REGEX = Regex("dge")
-    private val TCH_REGEX = Regex("tch")
-    private val PH_REGEX = Regex("ph")
-    private val SH_REGEX = Regex("sh")
-    private val WH_REGEX = Regex("wh")
-    private val QU_REGEX = Regex("qu")
-    private val CH_REGEX = Regex("ch")
-    private val TH_REGEX = Regex("th")
-    private val CK_REGEX = Regex("ck")
-    private val CC_SOFT_REGEX = Regex("cc(?=[eiy])")
-    private val C_SOFT_REGEX = Regex("c(?=[eiy])")
-    private val C_HARD_REGEX = Regex("c")
-    private val SILENT_E_REGEX = Regex("""([aeoiu])([bcdfghjklmnpqrstvwxz]|sz|cz)e$""")
-    private val EE_EA_REGEX = Regex("(?:ee|ea)")
-    private val OO_REGEX = Regex("oo")
-    private val OU_REGEX = Regex("ou")
-    private val OW_SOFT_FINAL_REGEX = Regex("ow(?=$|ing$|ed$)")
-    private val OW_REGEX = Regex("ow")
-    private val AI_AY_REGEX = Regex("(?:ai|ay)")
-    private val OA_REGEX = Regex("oa")
-    private val AU_AW_REGEX = Regex("(?:au|aw)")
-    private val OI_OY_REGEX = Regex("(?:oi|oy)")
-    private val EY_END_REGEX = Regex("ey$")
-    private val W_BEFORE_VOWEL_REGEX = Regex("w(?=[aeiouy])")
-    private val FINAL_FY_REGEX = Regex("fy$")
-    private val FINAL_Y_POLYSYLLABLE_REGEX = Regex("([bcdfghjklmnpqrstvwxzłż])y$")
-    private val DOUBLE_CONSONANT_REGEX = Regex("([bdfglmnprstz])\\1")
-
-    fun shouldTranscribe(rawWord: String): Boolean {
-        if (rawWord.length < 3) return false
-        if (POLISH_CHARS_REGEX.containsMatchIn(rawWord)) return false
-        if (!ASCII_LETTERS_ONLY_REGEX.matches(rawWord)) return false
-        // Nie przetwarzaj wielkoliterowych skrótowców (np. POSIX, NVIDIA, GGUF)
-        if (rawWord.all { it.isUpperCase() }) return false
-
-        val lower = rawWord.lowercase()
-        // Wykrzykniki i pauzy wahania złożone z powtórzenia jednej litery (np. Eee, Mmm, Ooo)
-        if (lower.toSet().size <= 1) return false
-        if (lower in POLISH_PROTECTIVE_WHITELIST) return false
-        // Wyklucz rodzime polskie słowa zawierające cz/sz/rz/dz lub polskie ch (np. chleb, szkoła, rzecz)
-        if (POLISH_DIGRAPH_REJECT_REGEX.containsMatchIn(lower) && !lower.contains("sh") && !lower.contains("tch")) {
-            return false
-        }
-        if (lower.startsWith("ch") && (lower.contains("l") || lower.contains("w") || lower.contains("y"))) {
-            return false
-        }
-
-        if (STRONG_ENGLISH_MARKERS_REGEX.containsMatchIn(lower)) return true
-
-        val suffixMatch = ENGLISH_SUFFIX_TRIGGER_REGEX.matchEntire(lower)
-        if (suffixMatch != null) {
-            val stem = lower.removeSuffix("ing").removeSuffix("ed").removeSuffix("er")
-            return ENGLISH_STEM_TRAITS_REGEX.containsMatchIn(stem) || stem.endsWith("g") || stem.endsWith("k")
-        }
-        return false
-    }
-
-    fun transcribeWord(rawWord: String): String {
-        if (rawWord.isBlank()) return rawWord
-        val startsUpper = rawWord.first().isUpperCase()
-        var w = rawWord.lowercase()
-
-        // 1. Wieloznakowe sufiksy i zbitki spółgłoskowe
-        w = OUGH_REGEX.replace(w, "of")
-        w = IGH_REGEX.replace(w, "aj")
-        w = TION_SION_REGEX.replace(w, "szyn")
-        w = TURE_REGEX.replace(w, "czer")
-        w = ABLE_END_REGEX.replace(w, "abl")
-        w = NESS_END_REGEX.replace(w, "nes")
-        w = DGE_REGEX.replace(w, "dż")
-        w = TCH_REGEX.replace(w, "cz")
-        w = PH_REGEX.replace(w, "f")
-        w = SH_REGEX.replace(w, "sz")
-        w = WH_REGEX.replace(w, "ł")
-        w = QU_REGEX.replace(w, "kł")
-        w = CH_REGEX.replace(w, "cz")
-        w = TH_REGEX.replace(w) { match ->
-            val idx = match.range.first
-            val next = w.getOrNull(idx + 2)
-            if (idx == 0 || next == 'r' || w.endsWith("thon")) "t" else "f"
-        }
-        w = CK_REGEX.replace(w, "k")
-
-        // 2. Litera 'c' przed samogłoskami przednimi (zanim nieme 'e' na końcu zostanie usunięte)
-        w = CC_SOFT_REGEX.replace(w, "ks")
-        w = C_SOFT_REGEX.replace(w, "s")
-        w = C_HARD_REGEX.replace(w, "k")
-
-        // 3. Nieme 'e' na końcu wyrazu po spółgłosce z długą samogłoską w środku
-        w = SILENT_E_REGEX.replace(w) { match ->
-            val vowel = match.groupValues[1]
-            val consonant = match.groupValues[2]
-            val longVowel = when (vowel) {
-                "a" -> "ej"
-                "i" -> "aj"
-                "o" -> "oł"
-                "u" -> "ju"
-                "e" -> "i"
-                else -> vowel
-            }
-            "$longVowel$consonant"
-        }
-
-        // 4. Dwuznaki samogłoskowe i dwugłoski
-        w = EE_EA_REGEX.replace(w, "i")
-        w = OO_REGEX.replace(w, "u")
-        w = OU_REGEX.replace(w, "ał")
-        if (w.length >= 5) {
-            w = OW_SOFT_FINAL_REGEX.replace(w, "oł")
-        }
-        w = OW_REGEX.replace(w, "ał")
-        w = AI_AY_REGEX.replace(w, "ej")
-        w = OA_REGEX.replace(w, "oł")
-        w = AU_AW_REGEX.replace(w, "o")
-        w = OI_OY_REGEX.replace(w, "oj")
-        w = EY_END_REGEX.replace(w, "ej")
-
-        // 5. Pojedyncze spółgłoski angielskie i końcowe -y
-        w = w.replace("v", "w").replace("x", "ks").replace("q", "k")
-        w = W_BEFORE_VOWEL_REGEX.replace(w, "ł")
-        w = DOUBLE_CONSONANT_REGEX.replace(w, "$1")
-        w = FINAL_FY_REGEX.replace(w, "faj")
-        if (w.count { it in "aeiouy" } >= 2) {
-            w = FINAL_Y_POLYSYLLABLE_REGEX.replace(w, "$1i")
-        }
-
-        return if (startsUpper && w.isNotEmpty()) {
-            w.replaceFirstChar { it.uppercaseChar() }
-        } else {
-            w
-        }
     }
 }
