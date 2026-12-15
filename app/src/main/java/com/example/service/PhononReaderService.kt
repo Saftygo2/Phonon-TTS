@@ -53,6 +53,7 @@ class PhononReaderService : Service() {
     private var pauseToken: AtomicBoolean? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var mediaSession: MediaSession? = null
+    private lateinit var audioFocus: ReaderAudioFocus
 
     private var currentSnippet: String = "Przygotowywanie syntezy mowy…"
     private var currentSegmentIndex: Int = 0
@@ -66,6 +67,13 @@ class PhononReaderService : Service() {
         super.onCreate()
         ensureNotificationChannel()
         initMediaSession()
+        audioFocus = ReaderAudioFocus(
+            context = this,
+            isPaused = { pauseToken?.get() == true },
+            pause = ::pausePlayback,
+            resume = ::resumePlayback,
+        )
+        audioFocus.register()
     }
 
     private fun initMediaSession() {
@@ -159,10 +167,11 @@ class PhononReaderService : Service() {
             }
 
             ACTION_TOGGLE_PAUSE -> {
-                val nowPaused = PhononEngineManager.togglePauseActiveSynthesis()
-                if (nowPaused) releaseWakeLock() else acquireWakeLock()
-                updateMediaSessionState(isPaused = nowPaused)
-                updateNotification(isPaused = nowPaused)
+                if (pauseToken?.get() == true || PhononEngineManager.isPaused.value) {
+                    handleResume()
+                } else {
+                    handlePause()
+                }
                 return START_NOT_STICKY
             }
 
@@ -209,13 +218,25 @@ class PhononReaderService : Service() {
     }
 
     private fun handlePause() {
+        audioFocus.onUserAction()
+        pausePlayback()
+    }
+
+    private fun handleResume() {
+        audioFocus.onUserAction()
+        if (audioFocus.request()) resumePlayback()
+    }
+
+    private fun pausePlayback() {
+        pauseToken?.set(true)
         PhononEngineManager.pauseActiveSynthesis()
         releaseWakeLock()
         updateMediaSessionState(isPaused = true)
         updateNotification(isPaused = true)
     }
 
-    private fun handleResume() {
+    private fun resumePlayback() {
+        pauseToken?.set(false)
         acquireWakeLock()
         PhononEngineManager.resumeActiveSynthesis()
         updateMediaSessionState(isPaused = false)
@@ -301,7 +322,10 @@ class PhononReaderService : Service() {
         playbackJob?.cancel()
 
         val nextCancel = AtomicBoolean(false)
-        val nextPause = AtomicBoolean(false)
+        audioFocus.onUserAction()
+        // Bez focusu (np. trwa rozmowa) startujemy wstrzymani.
+        val startsPaused = text.isNotBlank() && !audioFocus.request()
+        val nextPause = AtomicBoolean(startsPaused)
         cancelToken = nextCancel
         pauseToken = nextPause
         isFadingOut = false
@@ -312,11 +336,19 @@ class PhononReaderService : Service() {
             return
         }
 
+        if (startsPaused) {
+            releaseWakeLock()
+            updateMediaSessionState(isPaused = true)
+            updateNotification(isPaused = true)
+        }
+
         restartSleepTimerLoopIfNeeded()
 
         playbackJob = serviceScope.launch {
             _errorFlow.value = null
-            acquireWakeLock()
+            if (!nextPause.get()) {
+                acquireWakeLock()
+            }
             try {
                 val settingsStore = SettingsStore(applicationContext)
                 val repository = ModelRepository(applicationContext)
@@ -387,6 +419,7 @@ class PhononReaderService : Service() {
                 if (cancelToken === nextCancel) {
                     sleepTimerJob?.cancel()
                     sleepTimerJob = null
+                    audioFocus.abandon()
                     stopForegroundCompat()
                     stopSelf()
                 }
@@ -399,9 +432,9 @@ class PhononReaderService : Service() {
         sleepTimerJob = null
         cancelToken?.set(true)
         pauseToken?.set(false)
-        PhononEngineManager.cancelActiveSynthesis()
         playbackJob?.cancel()
         playbackJob = null
+        audioFocus.abandon()
         releaseWakeLock()
         releaseMediaSession()
         stopForegroundCompat()
@@ -546,7 +579,8 @@ class PhononReaderService : Service() {
         sleepTimerJob = null
         cancelToken?.set(true)
         pauseToken?.set(false)
-        PhononEngineManager.cancelActiveSynthesis()
+        audioFocus.abandon()
+        audioFocus.unregister()
         releaseWakeLock()
         releaseMediaSession()
         serviceScope.cancel()

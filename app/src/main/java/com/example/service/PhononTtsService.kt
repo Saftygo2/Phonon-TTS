@@ -135,8 +135,8 @@ class PhononTtsService : TextToSpeechService() {
 
     override fun onStop() {
         isStopped = true
+        // Tylko własny token: cancelActiveSynthesis() zatrzymałoby czytnik w aplikacji.
         activeCancelToken?.set(true)
-        PhononEngineManager.cancelActiveSynthesis()
         releaseWakeLock()
     }
 

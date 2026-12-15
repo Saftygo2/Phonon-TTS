@@ -517,7 +517,6 @@ object PhononEngineManager {
         cancelToken: AtomicBoolean,
         onPcm16: (bytes: ByteArray, byteCount: Int) -> Boolean,
     ): SynthesisMetrics {
-        activeCancelFlag = cancelToken
         onSynthesisStart()
         val future = ffiExecutor.submit<SynthesisMetrics> {
             val ready = loadOnFfiThread(modelId, modelDir)
@@ -580,9 +579,6 @@ object PhononEngineManager {
         return try {
             future.get()
         } finally {
-            if (activeCancelFlag === cancelToken) {
-                activeCancelFlag = null
-            }
             onSynthesisFinish()
         }
     }
@@ -608,7 +604,6 @@ object PhononEngineManager {
         onAudioBytes: (bytes: ByteArray, byteCount: Int) -> Boolean,
     ) {
         if (sentences.isEmpty() || cancelToken.get()) return
-        activeCancelFlag = cancelToken
         onSynthesisStart()
 
         val channel = Channel<AudioSegmentChunk>(capacity = LOOKAHEAD_PREFETCH_LIMIT)
@@ -692,9 +687,6 @@ object PhononEngineManager {
             producerCancel.set(true)
             channel.cancel()
             runCatching { producerFuture.get(1500L, TimeUnit.MILLISECONDS) }
-            if (activeCancelFlag === cancelToken) {
-                activeCancelFlag = null
-            }
             onSynthesisFinish()
         }
     }
@@ -1568,6 +1560,9 @@ object PhononEngineManager {
         pauseToken: AtomicBoolean,
         jumpToken: AtomicInteger? = null,
     ) {
+        // Nowsze odtwarzanie przejęło już stan; spóźnione sprzątanie nie może go wyzerować.
+        val owner = activeCancelFlag
+        if (owner != null && owner !== cancelToken) return
         if (activeCancelFlag === cancelToken) {
             activeCancelFlag = null
         }

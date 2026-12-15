@@ -2,6 +2,8 @@ package com.example
 
 import com.example.phonon.EmotionTextAnalyzer
 import com.example.phonon.PolishTextNormalizer
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -143,5 +145,21 @@ class PolishFixesUnitTest {
             "Widziałem Muska z Mulderem." to "Widziałem Maska z Malderem.",
             "Wiatr muska jej włosy." to "Wiatr muska jej włosy.",
         )
+    }
+
+    @Test
+    fun interruptionResumesOnlyWhatItPaused() {
+        val policy = com.example.phonon.InterruptionPolicy()
+        assertTrue(policy.onTransientLoss(isPaused = false))
+        assertFalse(policy.onTransientLoss(isPaused = true))
+        assertTrue(policy.onGain())
+        assertFalse(policy.onGain())
+
+        assertFalse(policy.onTransientLoss(isPaused = true)) // pauza użytkownika
+        assertFalse(policy.onGain())
+
+        policy.onTransientLoss(isPaused = false)
+        policy.cancelAutoResume() // odłączone słuchawki
+        assertFalse(policy.onGain())
     }
 }
