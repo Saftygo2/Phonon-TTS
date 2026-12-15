@@ -166,7 +166,7 @@ class ExampleUnitTest {
         assertEquals("Słońce powoli chowało się za horyzontem...", analyzed[1].text)
         assertFalse(analyzed[1].isDialogue)
         assertEquals(Emotion.SADNESS, analyzed[1].prosody.emotion)
-        assertEquals(0.90f, analyzed[1].prosody.speed, 0.001f)
+        assertEquals(0.95f, analyzed[1].prosody.speed, 0.001f)
         assertEquals(1.00f, analyzed[1].prosody.pitch, 0.001f)
         assertEquals(0.92f, analyzed[1].prosody.volume, 0.001f)
         assertEquals(300, analyzed[1].prosody.pauseAfterMs)
@@ -175,7 +175,7 @@ class ExampleUnitTest {
         assertEquals("— Stój! Nie ruszaj się! — krzyknął strażnik.", analyzed[2].text)
         assertTrue(analyzed[2].isDialogue)
         assertEquals(Emotion.ANGER, analyzed[2].prosody.emotion)
-        assertEquals(1.08f, analyzed[2].prosody.speed, 0.001f)
+        assertEquals(1.04f, analyzed[2].prosody.speed, 0.001f)
         assertEquals(1.00f, analyzed[2].prosody.pitch, 0.001f)
         assertEquals(1.12f, analyzed[2].prosody.volume, 0.001f)
         assertEquals(300, analyzed[2].prosody.pauseAfterMs)
@@ -184,7 +184,7 @@ class ExampleUnitTest {
         assertEquals("— Spokojnie, to tylko ja... — szepnęła cicho.", analyzed[3].text)
         assertTrue(analyzed[3].isDialogue)
         assertEquals(Emotion.WHISPER, analyzed[3].prosody.emotion)
-        assertEquals(0.94f, analyzed[3].prosody.speed, 0.001f)
+        assertEquals(0.97f, analyzed[3].prosody.speed, 0.001f)
         assertEquals(1.00f, analyzed[3].prosody.pitch, 0.001f)
         assertEquals(0.70f, analyzed[3].prosody.volume, 0.001f)
         assertEquals(0, analyzed[3].prosody.pauseAfterMs)
@@ -256,7 +256,7 @@ class ExampleUnitTest {
     fun emotionTextAnalyzerScalesWithExpressionIntensityAndToggle() {
         val text = "Nienawidzę tego! STOP!\n"
         val half = EmotionTextAnalyzer.analyze(text, expressionIntensityPercent = 50).first().prosody
-        assertEquals(1.04f, half.speed, 0.001f)
+        assertEquals(1.02f, half.speed, 0.001f)
         assertEquals(1.00f, half.pitch, 0.001f)
         assertEquals(1.06f, half.volume, 0.001f)
 
@@ -690,16 +690,16 @@ class ExampleUnitTest {
         // Nie dopasowuje "ostro" wewnątrz "ostrożnie"
         assertEquals(Emotion.NEUTRAL, EmotionTextAnalyzer.classifyEmotion("— Przejdźmy ostrożnie — powiedział."))
 
-        // 2. Scena akcji: seria krótkich zdań (< 35 znaków) -> speed = 1.05f, pause = 100 ms (nie są sklejane)
+        // 2. Scena akcji: seria krótkich zdań (< 35 znaków) -> speed = 1.00f, pause = 100 ms (nie są sklejane)
         val actionText = "Otworzył drzwi. Spojrzał w mrok. Ktoś tam stał. Serce zabiło szybciej.\n"
         val actionResult = EmotionTextAnalyzer.analyze(actionText, paragraphPauseMs = 300)
         assertEquals(4, actionResult.size)
         for (segment in actionResult) {
-            assertEquals(1.05f, segment.prosody.speed, 0.001f)
+            assertEquals(1.00f, segment.prosody.speed, 0.001f)
             assertEquals(100, segment.prosody.pauseAfterMs)
         }
 
-        // 3. Długi opis literacki (> 150 znaków, profil NEUTRAL) -> lektorskie zwolnienie 0.96f
+        // 3. Długi opis literacki (> 150 znaków, profil NEUTRAL) -> to samo tempo co reszta
         val longNarration = "Stary, drewniany dworek stał na końcu krętej alei otoczonej rozłożystymi lipami, których korony rzucały głębokie cienie na spękane kamienne schody prowadzące do głównych drzwi wejściowych."
         assertTrue(longNarration.length > 150)
         val longResult = EmotionTextAnalyzer.analyze(
@@ -707,7 +707,7 @@ class ExampleUnitTest {
         )
         assertEquals(2, longResult.size)
         assertEquals(Emotion.NEUTRAL, longResult[1].prosody.emotion)
-        assertEquals(0.96f, longResult[1].prosody.speed, 0.001f)
+        assertEquals(1.00f, longResult[1].prosody.speed, 0.001f)
     }
 
     @Test
@@ -998,7 +998,7 @@ class ExampleUnitTest {
             splitComma[1].text,
         )
         assertEquals(0, splitComma[1].prosody.pauseAfterMs)
-        assertEquals(0.96f, splitComma[1].prosody.speed, 0.001f)
+        assertEquals(1.00f, splitComma[1].prosody.speed, 0.001f)
         assertEquals(
             "których gęste korony rzucały głębokie cienie na kamienne schody.",
             splitComma[2].text,

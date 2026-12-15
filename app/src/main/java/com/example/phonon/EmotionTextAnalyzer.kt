@@ -40,10 +40,10 @@ object EmotionTextAnalyzer {
     const val FAST_FIRST_CHUNK_MAX_LENGTH = 140
     const val FAST_FIRST_CHUNK_SPLIT_MIN_INDEX = 80
     const val ACTION_SENTENCE_MAX_LENGTH = 35
-    const val ACTION_SCENE_SPEED = 1.05f
+    const val ACTION_SCENE_SPEED = 1.00f
     const val ACTION_SCENE_PAUSE_MS = 100
     const val LONG_NARRATION_THRESHOLD = 150
-    const val LONG_NARRATION_SPEED = 0.96f
+    const val LONG_NARRATION_SPEED = 1.00f
 
     private val LINE_SPLIT_REGEX = Regex("\\r?\\n+")
     private val MULTI_SPACE_REGEX = Regex("[ \\t\\u00A0]+")
@@ -134,28 +134,28 @@ object EmotionTextAnalyzer {
     fun baseProfileFor(emotion: Emotion): ProsodyProfile = when (emotion) {
         Emotion.ANGER -> ProsodyProfile(
             emotion = Emotion.ANGER,
-            speed = 1.08f,
+            speed = 1.04f,
             pitch = 1.00f,
             volume = 1.12f,
             pauseAfterMs = 0,
         )
         Emotion.SADNESS -> ProsodyProfile(
             emotion = Emotion.SADNESS,
-            speed = 0.90f,
+            speed = 0.95f,
             pitch = 1.00f,
             volume = 0.92f,
             pauseAfterMs = 0,
         )
         Emotion.WHISPER -> ProsodyProfile(
             emotion = Emotion.WHISPER,
-            speed = 0.94f,
+            speed = 0.97f,
             pitch = 1.00f,
             volume = 0.70f,
             pauseAfterMs = 0,
         )
         Emotion.JOY -> ProsodyProfile(
             emotion = Emotion.JOY,
-            speed = 1.06f,
+            speed = 1.00f,
             pitch = 1.00f,
             volume = 1.05f,
             pauseAfterMs = 0,

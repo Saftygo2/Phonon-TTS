@@ -27,6 +27,27 @@ object LoanwordPhoneticNormalizer {
         val allowDirectPolishSuffix: Boolean = true,
     )
 
+    // Nazwiska i imiona: tylko pisane wielką literą (np. "muska" to polski czasownik)
+    private val PROPER_NAMES: Map<String, WordEntry> = mapOf(
+        "musk" to WordEntry("Mask", forceExactReplacement = true),
+        "mulder" to WordEntry("Malder", forceExactReplacement = true),
+        "scully" to WordEntry("Skali", forceExactReplacement = true),
+        "elon" to WordEntry("Ilon", forceExactReplacement = true),
+        "trump" to WordEntry("Tramp", forceExactReplacement = true),
+        "biden" to WordEntry("Bajden", forceExactReplacement = true),
+        "bezos" to WordEntry("Bejzos", forceExactReplacement = true),
+        "gates" to WordEntry("Gejts", forceExactReplacement = true),
+        "jobs" to WordEntry("Dżobs", forceExactReplacement = true),
+        "zuckerberg" to WordEntry("Zakerberg", forceExactReplacement = true),
+        "skywalker" to WordEntry("Skajłoker", forceExactReplacement = true),
+        "shakespeare" to WordEntry("Szekspir", forceExactReplacement = true),
+        "churchill" to WordEntry("Czerczil", forceExactReplacement = true),
+        "washington" to WordEntry("Łoszyngton", forceExactReplacement = true),
+    )
+
+    private fun entryFor(lower: String, raw: String): WordEntry? =
+        WORD_DICTIONARY[lower] ?: PROPER_NAMES[lower]?.takeIf { raw.first().isUpperCase() }
+
     private val ADJACENT_WEB_TOKEN = setOf("kropka", "ukośnik", "małpa")
     private val STRAY_MARKERS_REGEX = Regex("[\uE000\uE001]")
     private val TOKEN_WITH_OPTIONAL_INFLECTION_REGEX = Regex(
@@ -582,7 +603,7 @@ object LoanwordPhoneticNormalizer {
     ): String? {
         if (explicitSuffix.isEmpty()) {
             val lower = rawStem.lowercase()
-            WORD_DICTIONARY[lower]?.let { entry ->
+            entryFor(lower, rawStem)?.let { entry ->
                 if (!isWebSafeContext(rawStem)) return null
                 return applyCase(rawStem, entry.phonetic, entry.forceExactReplacement)
             }
@@ -591,7 +612,7 @@ object LoanwordPhoneticNormalizer {
 
         // Wyraz z apostrofem lub łącznikiem (np. update'u, iPhone'a, Apple'a, cloud-em)
         val stemLower = rawStem.lowercase()
-        val entry = WORD_DICTIONARY[stemLower] ?: return null
+        val entry = entryFor(stemLower, rawStem) ?: return null
         val base = applyCase(rawStem, entry.phonetic, entry.forceExactReplacement)
         return appendPolishSuffix(base, explicitSuffix)
     }
@@ -602,7 +623,7 @@ object LoanwordPhoneticNormalizer {
             if (lower.length <= suffix.length + 2) continue
             if (!lower.endsWith(suffix)) continue
             val stemLower = lower.substring(0, lower.length - suffix.length)
-            val entry = WORD_DICTIONARY[stemLower] ?: continue
+            val entry = entryFor(stemLower, rawWord) ?: continue
             if (!entry.allowDirectPolishSuffix) continue
             // Końcówka "ze" dotyczy wyłącznie polskich form miejscownika po "r" (np. browserze, routerze, spoilerze)
             if (suffix == "ze" && !stemLower.endsWith("r")) continue

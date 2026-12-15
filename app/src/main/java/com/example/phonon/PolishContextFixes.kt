@@ -187,6 +187,16 @@ internal object PolishContextFixes {
 
     private val GENITIVE_PREPOSITION = Regex("""(?<!\p{L})(?i:od|do|z|ze|bez|podczas|około)\s+$""")
 
+    // "3 synów" -> "trzech synów", "21 synów" -> "dwudziestu jeden synów"
+    private val MASC_PERSONAL_GENITIVE = Regex(
+        """(?<![\p{L}\d.,/:–-])([1-9]\d{0,2})(?=\s+(?:\p{Ll}+[yi]ch\s+){0,3}(?:synów|mężczyzn|chłopców|chłopaków|facetów|panów|braci|ludzi|gości|uczniów|studentów|nauczycieli|pracowników|klientów|mieszkańców|turystów|pasażerów|kierowców|lekarzy|żołnierzy|policjantów|strażaków|agentów|świadków|graczy|zawodników|napastników|bandytów|posłów|ministrów|dyrektorów)(?!\p{L}))""",
+    )
+
+    private fun agreeMasculinePersonal(text: String) = MASC_PERSONAL_GENITIVE.replace(text) { m ->
+        val n = m.groupValues[1].toInt()
+        if (n == 1) m.value else PolishNumberWords.cardinalGenitive(n.toLong())
+    }
+
     private fun agreeGender(text: String): String {
         var res = ONE.replace(text) { m ->
             val noun = m.groupValues[1]
@@ -223,7 +233,7 @@ internal object PolishContextFixes {
         res = expandHours(res)
         res = expandYears(res)
         res = expandFractions(res)
-        return agreeGender(res)
+        return agreeMasculinePersonal(agreeGender(res))
     }
 
     // --- Godziny bez przyimka oraz wyniki i proporcje ---

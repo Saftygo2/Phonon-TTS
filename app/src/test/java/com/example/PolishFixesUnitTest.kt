@@ -123,4 +123,25 @@ class PolishFixesUnitTest {
             "To all inclusive." to "To ol inkluziw.",
         )
     }
+
+    @Test
+    fun masculinePersonalNounsTakeGenitiveNumeral() {
+        check(
+            "Ma 3 synów." to "Ma trzech synów.",
+            "Przyszło 2 młodych mężczyzn." to "Przyszło dwóch młodych mężczyzn.",
+            "Przyszło 2 naszych młodych mężczyzn." to "Przyszło dwóch naszych młodych mężczyzn.",
+            "Było tam 5 policjantów." to "Było tam pięciu policjantów.",
+            "Czekało 22 pasażerów." to "Czekało dwudziestu dwóch pasażerów.",
+            "Czekało 21 pasażerów." to "Czekało dwudziestu jeden pasażerów.",
+        )
+    }
+
+    @Test
+    fun foreignSurnamesAreReadPhonetically() {
+        check(
+            "Elon Musk i agenci Mulder oraz Scully." to "Ilon Mask i agenci Malder oraz Skali.",
+            "Widziałem Muska z Mulderem." to "Widziałem Maska z Malderem.",
+            "Wiatr muska jej włosy." to "Wiatr muska jej włosy.",
+        )
+    }
 }

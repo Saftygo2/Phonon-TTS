@@ -1,0 +1,145 @@
+package com.example
+
+import com.example.phonon.EmotionTextAnalyzer
+import com.example.phonon.PolishTextNormalizer
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class PolishFixesUnitTest {
+    private fun check(vararg cases: Pair<String, String>) {
+        val failures = cases.mapNotNull { (input, expected) ->
+            val actual = PolishTextNormalizer.normalize(input)
+            if (actual == expected) null else "\n  '$input' -> '$actual' (oczekiwano '$expected')"
+        }
+        assertEquals("", failures.joinToString(""))
+    }
+
+    @Test
+    fun polishWordsAreNeverReadAsEnglish() {
+        for (text in listOf(
+            "Ten wpis jest nieaktualny.", "Teatry i oceany.", "Idealnie, realizowali to.",
+            "Poobiednia drzemka w zoo.", "Byli w Izraelu z Beata.", "Pojechał Volvo.",
+        )) {
+            check(text to text)
+        }
+        check("Zrobiłem update i backup." to "Zrobiłem apdejt i bekap.")
+    }
+
+    @Test
+    fun noArtificialHesitation() {
+        check(
+            "Wiesz o tym?" to "Wiesz o tym?",
+            "Słuchaj to ważne. Zaraz wracam." to "Słuchaj to ważne. Zaraz wracam.",
+        )
+    }
+
+    @Test
+    fun cardinalsAgreeInGenderAndCase() {
+        check(
+            "Mam 2 córki." to "Mam dwie córki.",
+            "Czekałem 2 godziny." to "Czekałem dwie godziny.",
+            "Ma 22 złotówki i 12 książek." to "Ma dwadzieścia dwie złotówki i dwanaście książek.",
+            "Idę z 2 psami." to "Idę z dwoma psami.",
+            "Mam 1 dziecko i 2 koty." to "Mam jedno dziecko i dwa koty.",
+            "To 1 książka." to "To jedna książka.",
+            "Mam 2 dzieci." to "Mam dwoje dzieci.",
+            "Zajął 1 miejsce." to "Zajął pierwsze miejsce.",
+        )
+    }
+
+    @Test
+    fun groupedThousandsYearsAndFractions() {
+        check(
+            "Kosztuje 1 500 zł." to "Kosztuje tysiąc pięćset złotych",
+            "Rok 2025 był dobry." to "Rok dwa tysiące dwudziesty piąty był dobry.",
+            "od 2020 do 2024 r." to
+                "od dwa tysiące dwudziestego do dwa tysiące dwudziestego czwartego roku.",
+            "Dodaj 1/2 szklanki i 3/4 łyżeczki." to "Dodaj pół szklanki i trzy czwarte łyżeczki.",
+            "Telefon: 600 123 456." to "Telefon: sześćset sto dwadzieścia trzy czterysta pięćdziesiąt sześć.",
+        )
+    }
+
+    @Test
+    fun abbreviationsDependOnContext() {
+        check(
+            "Ok. Zrobię to." to "Okej. Zrobię to.",
+            "Mam ok. 5 minut." to "Mam około pięć minut.",
+            "Mam kilka par. Potem wyszedł." to "Mam kilka par. Potem wyszedł.",
+            "Zobacz par. 5." to "Zobacz paragraf pięć.",
+            "Lubię to itp. Potem poszedłem." to "Lubię to i tym podobne. Potem poszedłem.",
+            "Koty, psy itd." to "Koty, psy i tak dalej.",
+        )
+    }
+
+    @Test
+    fun timesAndScores() {
+        check(
+            "Jest 17:30." to "Jest siedemnasta trzydzieści.",
+            "Wynik 3:1." to "Wynik trzy do jednego.",
+            "godz. 8:00-16:00" to "godziny od ósmej do szesnastej",
+            "Godz. 8.00-16.00" to "Godziny od ósmej do szesnastej",
+            "Przyjdź o godz. 10." to "Przyjdź o godzinie dziesiątej.",
+        )
+    }
+
+    @Test
+    fun hardWrappedLinesAreJoinedButListsStay() {
+        val wrapped = "To jest bardzo długie zdanie, które w pliku PDF zostało\nzłamane na dwie linie."
+        assertEquals(
+            listOf("To jest bardzo długie zdanie, które w pliku PDF zostało złamane na dwie linie."),
+            EmotionTextAnalyzer.analyze(wrapped).map { it.text },
+        )
+        assertEquals(3, EmotionTextAnalyzer.analyze("Lista zakupów:\nmleko\nchleb").size)
+    }
+
+    @Test
+    fun englishPhrasesAreTranscribed() {
+        check(
+            "Powiedział thank you i wyszedł." to "Powiedział fenk ju i wyszedł.",
+            "See you tomorrow!" to "Si ju tumoroł!",
+            "I love you, mówiła." to "Aj low ju, mówiła.",
+            "Kup coffee to go." to "Kup kofi tu goł.",
+            "Hello, jak się masz?" to "Heloł, jak się masz?",
+        )
+    }
+
+    @Test
+    fun englishPhraseDetectionLeavesPolishAlone() {
+        for (text in listOf(
+            "No to do domu.", "To on i my.", "A to man.", "Daj mi to, bo on go ma.",
+            "No problem, to list do pana.", "Most na Wiśle.", "Sam pan to wie.", "I to by było na tyle.",
+        )) {
+            check(text to text)
+        }
+    }
+
+    @Test
+    fun scalesDaySpansAndContractions() {
+        check(
+            "Mam 2 tys. zł." to "Mam dwa tysiące złotych.",
+            "Zarobił 5 mln." to "Zarobił pięć milionów.",
+            "Od 2 do 4 maja." to "Od drugiego do czwartego maja.",
+            "Let's go, kochanie." to "Lets goł, kochanie.",
+            "To all inclusive." to "To ol inkluziw.",
+        )
+    }
+
+    @Test
+    fun masculinePersonalNounsTakeGenitiveNumeral() {
+        check(
+            "Ma 3 synów." to "Ma trzech synów.",
+            "Przyszło 2 młodych mężczyzn." to "Przyszło dwóch młodych mężczyzn.",
+            "Było tam 5 policjantów." to "Było tam pięciu policjantów.",
+            "Czekało 22 pasażerów." to "Czekało dwudziestu dwóch pasażerów.",
+        )
+    }
+
+    @Test
+    fun foreignSurnamesAreReadPhonetically() {
+        check(
+            "Elon Musk i agenci Mulder oraz Scully." to "Ilon Mask i agenci Malder oraz Skali.",
+            "Widziałem Muska z Mulderem." to "Widziałem Maska z Malderem.",
+            "Wiatr muska jej włosy." to "Wiatr muska jej włosy.",
+        )
+    }
+}
