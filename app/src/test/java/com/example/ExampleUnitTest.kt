@@ -223,13 +223,15 @@ class ExampleUnitTest {
     fun emotionTextAnalyzerPreservesPolishAbbreviationsAndHandlesTagsAndSsml() {
         val abbrText = "Spotkanie np. przy ul. Długiej u dr. Nowaka, tzn. w piątek w 2026 r. o godz. 18, omawiamy budżet itd. w sali głównej. Wspaniale, w końcu wygrałem ten bardzo trudny konkurs!"
         val abbrSentences = EmotionTextAnalyzer.analyze(abbrText)
+        // Długie pierwsze zdanie jest dzielone po przecinku (szybszy start), ale nigdy na skrótach.
         assertEquals(2, abbrSentences.size)
         assertEquals(
-            "Spotkanie np. przy ul. Długiej u dr. Nowaka, tzn. w piątek w 2026 r. o godz. 18, omawiamy budżet itd. w sali głównej.",
+            "Spotkanie np. przy ul. Długiej u dr. Nowaka, tzn. w piątek w 2026 r. o godz. 18,",
             abbrSentences[0].text,
         )
         assertEquals(0, abbrSentences[0].prosody.pauseAfterMs)
-        assertEquals("Wspaniale, w końcu wygrałem ten bardzo trudny konkurs!", abbrSentences[1].text)
+        assertTrue(abbrSentences[1].text.startsWith("omawiamy budżet itd. w sali głównej."))
+        assertTrue(abbrSentences[1].text.endsWith("Wspaniale, w końcu wygrałem ten bardzo trudny konkurs!"))
         assertEquals(Emotion.JOY, abbrSentences[1].prosody.emotion)
 
         val taggedAndSsml = """
@@ -983,7 +985,7 @@ class ExampleUnitTest {
         assertEquals("$s2 $s3", analyzed[2].text)
         assertEquals(300, analyzed[2].prosody.pauseAfterMs)
 
-        // Pierwsze zdanie po tytule > 140 znaków -> podział na pierwszym przecinku po 80. znaku
+        // Pierwsze zdanie po tytule > 90 znaków -> podział na pierwszym przecinku po 50. znaku
         val longAfterHeading = "Wstęp\n" +
             "Stary, drewniany dworek stał na końcu niezwykle krętej alei otoczonej rozłożystymi lipami, których gęste korony rzucały głębokie cienie na kamienne schody.\n"
         val splitComma = EmotionTextAnalyzer.analyze(
@@ -1005,7 +1007,7 @@ class ExampleUnitTest {
         )
         assertEquals(300, splitComma[2].prosody.pauseAfterMs)
 
-        // Długie pierwsze zdanie bez przecinka po 80. znaku -> podział na pierwszym spójniku po 80. znaku
+        // Długie pierwsze zdanie bez przecinka po 50. znaku -> podział na pierwszym spójniku po 50. znaku
         val conjOpening = "Wędrowiec szedł bardzo powoli szeroką kamienistą ścieżką wzdłuż zamarzniętego górskiego potoku oraz rozglądał się uważnie wokół gęstego lasu.\n"
         val splitConj = EmotionTextAnalyzer.analyze(conjOpening, paragraphPauseMs = 250)
         assertEquals(2, splitConj.size)

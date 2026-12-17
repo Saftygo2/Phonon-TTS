@@ -100,6 +100,18 @@ object PhononEngineManager {
         }
     }
 
+    // Producenci zdań czekają tu na wolny silnik; sam silnik dostaje po jednym zdaniu naraz,
+    // dzięki czemu inne żądania (np. systemowy TTS) nie czekają na koniec całego dokumentu.
+    private val producerExecutor = Executors.newCachedThreadPool { runnable ->
+        Thread(runnable, "PhononProducer").apply { isDaemon = true }
+    }
+
+    private fun <T> onFfiThread(block: () -> T): T = try {
+        ffiExecutor.submit<T>(block).get()
+    } catch (e: java.util.concurrent.ExecutionException) {
+        throw e.cause ?: e
+    }
+
     private val idleScheduler = Executors.newSingleThreadScheduledExecutor { runnable ->
         Thread(runnable, "PhononIdleUnload").apply {
             isDaemon = true
@@ -610,13 +622,8 @@ object PhononEngineManager {
         val lookaheadPermits = Semaphore(LOOKAHEAD_PREFETCH_LIMIT)
         val producerCancel = AtomicBoolean(false)
 
-        val producerFuture = ffiExecutor.submit {
+        val producerFuture = producerExecutor.submit {
             try {
-                val ready = loadOnFfiThread(modelId, modelDir)
-                val tts = loadedTts ?: throw IllegalStateException("Brak załadowanego modelu")
-                val resolvedNarrator = resolveVoiceName(narratorVoiceName, ready.voices)
-                val resolvedDialogue = dialogueVoiceName?.takeIf { it.isNotBlank() && it in ready.voices }
-
                 for ((index, sentence) in sentences.withIndex()) {
                     if (cancelToken.get() || producerCancel.get()) break
                     if (index > 0) {
@@ -626,24 +633,28 @@ object PhononEngineManager {
                         if (cancelToken.get() || producerCancel.get()) break
                     }
 
-                    val chunk = synthesizeSentenceChunkOnFfiThread(
-                        tts = tts,
-                        ready = ready,
-                        sentence = sentence,
-                        index = index,
-                        total = sentences.size,
-                        languageIso1 = languageIso1,
-                        narratorVoice = resolvedNarrator,
-                        dialogueVoice = resolvedDialogue,
-                        baseSpeed = systemRate,
-                        basePitch = systemPitch,
-                        polishNormalizationEnabled = polishNormalizationEnabled,
-                        customDictionary = customDictionary,
-                        skipFootnotesAndSeparators = skipFootnotesAndSeparators,
-                        autoEnglishPronunciationEnabled = autoEnglishPronunciationEnabled,
-                        cancelToken = cancelToken,
-                        producerCancel = producerCancel,
-                    ) ?: continue
+                    val chunk = onFfiThread {
+                        val ready = loadOnFfiThread(modelId, modelDir)
+                        val tts = loadedTts ?: throw IllegalStateException("Brak załadowanego modelu")
+                        synthesizeSentenceChunkOnFfiThread(
+                            tts = tts,
+                            ready = ready,
+                            sentence = sentence,
+                            index = index,
+                            total = sentences.size,
+                            languageIso1 = languageIso1,
+                            narratorVoice = resolveVoiceName(narratorVoiceName, ready.voices),
+                            dialogueVoice = dialogueVoiceName?.takeIf { it.isNotBlank() && it in ready.voices },
+                            baseSpeed = systemRate,
+                            basePitch = systemPitch,
+                            polishNormalizationEnabled = polishNormalizationEnabled,
+                            customDictionary = customDictionary,
+                            skipFootnotesAndSeparators = skipFootnotesAndSeparators,
+                            autoEnglishPronunciationEnabled = autoEnglishPronunciationEnabled,
+                            cancelToken = cancelToken,
+                            producerCancel = producerCancel,
+                        )
+                    } ?: continue
 
                     if (cancelToken.get() || producerCancel.get()) break
                     runBlocking {
@@ -1022,13 +1033,8 @@ object PhononEngineManager {
                 activeProducerCancelFlag = producerCancel
                 val batchStartIdx = nextSegmentIndex
 
-                ffiExecutor.execute {
+                producerExecutor.execute {
                     try {
-                        val readyOnFfi = loadOnFfiThread(modelId, modelDir)
-                        val tts = loadedTts ?: throw IllegalStateException("Brak załadowanego modelu")
-                        val narrator = resolveVoiceName(voiceName, readyOnFfi.voices)
-                        val dialogue = dialogueVoiceName?.takeIf { it.isNotBlank() && it in readyOnFfi.voices }
-
                         for (idx in batchStartIdx until sentences.size) {
                             if (cancelToken.get() || producerCancel.get()) break
                             if (idx > batchStartIdx) {
@@ -1038,24 +1044,28 @@ object PhononEngineManager {
                                 if (cancelToken.get() || producerCancel.get()) break
                             }
 
-                            val chunk = synthesizeSentenceChunkOnFfiThread(
-                                tts = tts,
-                                ready = readyOnFfi,
-                                sentence = sentences[idx],
-                                index = idx,
-                                total = sentences.size,
-                                languageIso1 = languageIso1,
-                                narratorVoice = narrator,
-                                dialogueVoice = dialogue,
-                                baseSpeed = baseSpeed,
-                                basePitch = basePitch,
-                                polishNormalizationEnabled = polishNormalizationEnabled,
-                                customDictionary = customDictionary,
-                                skipFootnotesAndSeparators = skipFootnotesAndSeparators,
-                                autoEnglishPronunciationEnabled = autoEnglishPronunciationEnabled,
-                                cancelToken = cancelToken,
-                                producerCancel = producerCancel,
-                            ) ?: continue
+                            val chunk = onFfiThread {
+                                val readyOnFfi = loadOnFfiThread(modelId, modelDir)
+                                val tts = loadedTts ?: throw IllegalStateException("Brak załadowanego modelu")
+                                synthesizeSentenceChunkOnFfiThread(
+                                    tts = tts,
+                                    ready = readyOnFfi,
+                                    sentence = sentences[idx],
+                                    index = idx,
+                                    total = sentences.size,
+                                    languageIso1 = languageIso1,
+                                    narratorVoice = resolveVoiceName(voiceName, readyOnFfi.voices),
+                                    dialogueVoice = dialogueVoiceName?.takeIf { it.isNotBlank() && it in readyOnFfi.voices },
+                                    baseSpeed = baseSpeed,
+                                    basePitch = basePitch,
+                                    polishNormalizationEnabled = polishNormalizationEnabled,
+                                    customDictionary = customDictionary,
+                                    skipFootnotesAndSeparators = skipFootnotesAndSeparators,
+                                    autoEnglishPronunciationEnabled = autoEnglishPronunciationEnabled,
+                                    cancelToken = cancelToken,
+                                    producerCancel = producerCancel,
+                                )
+                            } ?: continue
 
                             if (cancelToken.get() || producerCancel.get()) break
                             runBlocking {
@@ -1128,12 +1138,14 @@ object PhononEngineManager {
                                 break
                             }
                             if (pauseToken.get()) {
-                                producerCancel.set(true)
-                                channel.cancel()
-                                interruptedByControl = true
+                                // Nic nie wyrzucamy: producent sam stanie na limicie kolejki, a po wznowieniu
+                                // dokończymy to samo zdanie i pauzę po nim.
                                 if (!waitIfPaused(audioTrack, cancelToken, pauseToken, jumpToken)) break
                                 val jumpAfterPause = jumpToken.getAndSet(-1)
                                 if (jumpAfterPause >= 0) {
+                                    producerCancel.set(true)
+                                    channel.cancel()
+                                    interruptedByControl = true
                                     flushTrackForJump(audioTrack, pauseToken)
                                     nextSegmentIndex = jumpAfterPause.coerceIn(0, sentences.lastIndex)
                                     break
@@ -1163,12 +1175,14 @@ object PhononEngineManager {
                                     break
                                 }
                                 if (pauseToken.get()) {
-                                    producerCancel.set(true)
-                                    channel.cancel()
-                                    interruptedByControl = true
+                                    // Nic nie wyrzucamy: producent sam stanie na limicie kolejki, a po wznowieniu
+                                    // dokończymy to samo zdanie i pauzę po nim.
                                     if (!waitIfPaused(audioTrack, cancelToken, pauseToken, jumpToken)) break
                                     val jumpAfterPause = jumpToken.getAndSet(-1)
                                     if (jumpAfterPause >= 0) {
+                                        producerCancel.set(true)
+                                        channel.cancel()
+                                        interruptedByControl = true
                                         flushTrackForJump(audioTrack, pauseToken)
                                         nextSegmentIndex = jumpAfterPause.coerceIn(0, sentences.lastIndex)
                                         break

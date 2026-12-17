@@ -37,8 +37,8 @@ object EmotionTextAnalyzer {
     const val MIN_SEGMENT_LENGTH = 40
     const val MIN_WRAPPED_LINE_LENGTH = 40
     const val MAX_NEUTRAL_BATCH_LENGTH = 300
-    const val FAST_FIRST_CHUNK_MAX_LENGTH = 140
-    const val FAST_FIRST_CHUNK_SPLIT_MIN_INDEX = 80
+    const val FAST_FIRST_CHUNK_MAX_LENGTH = 90
+    const val FAST_FIRST_CHUNK_SPLIT_MIN_INDEX = 50
     const val ACTION_SENTENCE_MAX_LENGTH = 35
     const val ACTION_SCENE_SPEED = 1.00f
     const val ACTION_SCENE_PAUSE_MS = 100
@@ -503,8 +503,8 @@ object EmotionTextAnalyzer {
     }
 
     /**
-     * Dzieli bardzo długie pierwsze zdanie (> 140 znaków) po tytule lub na starcie tekstu
-     * na pierwszym przecinku lub spójniku po przekroczeniu 80 znaków, aby pierwszy fragment
+     * Dzieli bardzo długie pierwsze zdanie (> 90 znaków) po tytule lub na starcie tekstu
+     * na pierwszym przecinku lub spójniku po przekroczeniu 50 znaków, aby pierwszy fragment
      * wygenerował się natychmiast w kolejce Lookahead Prefetch.
      */
     private fun splitLongFirstChunkAtClause(text: String, minIndex: Int): Pair<String, String>? {
