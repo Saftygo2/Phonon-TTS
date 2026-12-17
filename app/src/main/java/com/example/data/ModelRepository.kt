@@ -62,7 +62,33 @@ class ModelRepository(private val context: Context) {
 
     fun dirForModel(modelId: String): File = File(modelsRoot, sanitizeId(modelId))
 
+    /**
+     * Lista modeli jest odczytywana często (każde zapytanie systemowego TTS), a pełny skan
+     * kosztuje dysk i CPU: parsowanie config.json i liczenie rozmiaru katalogów. Wynik jest więc
+     * trzymany w pamięci i odświeżany, gdy zmieni się odcisk plików (daty i rozmiary).
+     */
     fun listInstalledModels(): List<InstalledModel> {
+        val key = installedModelsFingerprint()
+        installedCache?.let { (cachedKey, models) -> if (cachedKey == key) return models }
+        val fresh = scanInstalledModels()
+        installedCache = key to fresh
+        return fresh
+    }
+
+    private fun installedModelsFingerprint(): String = buildString {
+        append(modelsRoot.absolutePath)
+        val dirs = modelsRoot.listFiles()?.filter { it.isDirectory }?.sortedBy { it.name } ?: return@buildString
+        for (dir in dirs) {
+            append('|').append(dir.name).append(':').append(dir.lastModified())
+            for (name in FINGERPRINT_FILES) {
+                val f = File(dir, name)
+                append(':').append(f.lastModified()).append('/').append(f.length())
+            }
+            for (sub in listOf("voices", "embeddings")) append(':').append(File(dir, sub).lastModified())
+        }
+    }
+
+    private fun scanInstalledModels(): List<InstalledModel> {
         val dirs = modelsRoot.listFiles()?.filter { it.isDirectory } ?: return emptyList()
         return dirs.mapNotNull { dir ->
             if (!PhononEngineManager.isModelComplete(dir)) return@mapNotNull null
@@ -520,6 +546,16 @@ class ModelRepository(private val context: Context) {
             put("source", source)
         }
         File(dir, ".model_meta.json").writeText(obj.toString())
+    }
+
+    private companion object {
+        val FINGERPRINT_FILES = listOf(
+            "config.json", "tokenizer.json", ".model_meta.json",
+            "model.q8.gguf", "model.safetensors", "default-voice.safetensors",
+        )
+
+        @Volatile
+        var installedCache: Pair<String, List<InstalledModel>>? = null
     }
 
     private fun computeDirSize(dir: File): Long {

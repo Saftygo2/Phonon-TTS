@@ -162,4 +162,26 @@ class PolishFixesUnitTest {
         policy.cancelAutoResume() // odłączone słuchawki
         assertFalse(policy.onGain())
     }
+
+    @Test
+    fun emotionClassifierAvoidsFalseAlarms() {
+        val c = com.example.phonon.EmotionTextAnalyzer::classifyEmotion
+        val n = com.example.phonon.Emotion.NEUTRAL
+        val anger = com.example.phonon.Emotion.ANGER
+        val joy = com.example.phonon.Emotion.JOY
+        assertEquals(n, c("NASA wystrzeliła nową rakietę."))
+        assertEquals(n, c("Wynik jest dość dobry."))
+        assertEquals(n, c("Zwróć uwagę na ten szczegół."))
+        assertEquals(n, c("Pojechał ostro w prawo."))
+        assertEquals(n, c("Nie kocham tej pracy."))
+        assertEquals(n, c("Hmm... może tak."))
+        assertEquals(n, c("Dzisiaj mamy ładną pogodę!"))
+        assertEquals(joy, c("Hej!"))
+        assertEquals(joy, c("Super, udało się!"))
+        assertEquals(anger, c("Stój!"))
+        assertEquals(anger, c("Uwaga! Natychmiast stąd wyjdź!"))
+        assertEquals(anger, c("Mam tego dość!!"))
+        assertEquals(anger, c("TO JEST NIEDOPUSZCZALNE!"))
+        assertEquals(anger, c("Czy ty oszalałeś?! WYNOŚ SIĘ"))
+    }
 }

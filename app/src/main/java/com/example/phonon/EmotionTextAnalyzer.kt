@@ -56,6 +56,7 @@ object EmotionTextAnalyzer {
     private val QUOTE_OPENERS = setOf('„', '"', '«')
     private val QUOTE_CLOSERS = setOf('”', '"', '»')
     private val ORNAMENTAL_SEPARATOR_REGEX = Regex("""^\s*(?:[-—–*=~•][ \t]*){3,}\s*$""")
+    private val NON_LETTER_SPLIT_REGEX = Regex("[^\\p{L}]+")
 
     // Polskie skróty zakończone kropką, które nie powinny kończyć zdania
     private val POLISH_ABBREVIATIONS = setOf(
@@ -99,9 +100,23 @@ object EmotionTextAnalyzer {
         "ryknął", "ryknęła", "wrzasnął", "wrzasnęła", "wrzeszczał",
         "wybuchnął", "wybuchnęła", "rzucił ostro", "rzuciła ostro",
         "wściekle", "wściekł", "wściekła", "rozwściecz",
-        "gniewnie", "stanowczo", "ostro",
-        "nienawidz", "natychmiast", "przestań", "dość", "cholera", "alarm", "uwaga",
+        "gniewnie", "stanowczo",
+        "nienawidz", "cholera",
     )
+
+    // Słowa dwuznaczne ("dość dobry", "uwaga" jako rzeczownik): gniew tylko z wykrzyknikiem.
+    private val ANGER_WITH_BANG_KEYWORDS = arrayOf(
+        "natychmiast", "przestań", "dość", "alarm", "uwaga", "stój", "uciekaj", "pomocy",
+        "wynocha", "wynoś się", "zamknij się", "ostro",
+    )
+
+    // Krótkie, pozytywne okrzyki: "Hej!", "Dzięki!", "Super!" to radość, nie złość.
+    private val POSITIVE_EXCLAMATION_KEYWORDS = arrayOf(
+        "super", "fajnie", "ekstra", "gratulacj", "dziękuj", "dzięki", "cześć", "hej", "witaj", "witam",
+        "dzień dobry", "dobry wieczór", "udało się", "zgoda", "juhu", "jupi", "yes",
+    )
+
+    private val NEGATORS = setOf("nie", "bez", "ani", "nigdy")
 
     private val WHISPER_KEYWORDS = arrayOf(
         "szepnął", "szepnęła", "wyszeptał", "wyszeptała", "szeptał", "szeptała",
@@ -120,14 +135,14 @@ object EmotionTextAnalyzer {
         "westchnął", "westchnęła", "wyszlochał", "wyszlochała",
         "mruknął ponuro", "mruknęła ponuro", "szepnęła ze łzami", "szepnął ze łzami",
         "jęknął", "jęknęła", "płakał", "płakała", "szlocha",
-        "cicho", "smutno", "ponuro", "z rezygnacją", "zmęczonym głosem", "powoli",
+        "cicho", "smutno", "ponuro", "z rezygnacją", "zmęczonym głosem",
         "smutek", "żal", "niestety", "cisza", "samotn",
         "stracił", "straciła", "umarł", "umarła", "pożegnani", "łza", "łzy",
     )
 
     // Kompletne słowa (szczególnie krótkie przysłówki), które nie powinny dopasowywać innych rdzeni (np. "ostro" != "ostrożnie")
     private val EXACT_WORD_BOUNDARY_KEYWORDS = setOf(
-        "ostro", "cicho", "powoli", "smutno", "ponuro", "wesoło", "gniewnie",
+        "ostro", "cicho", "smutno", "żal", "hej", "super", "yes", "dość", "stój", "ponuro", "wesoło", "gniewnie",
         "wściekle", "stanowczo", "szeptem", "półgłosem", "żartobliwie",
     )
 
@@ -888,30 +903,40 @@ object EmotionTextAnalyzer {
         // 1. Najpierw sprawdź inquit na końcu linii dialogowej (po myślniku), aby opis stanu bohatera sterował całą wypowiedzią
         val inquitPart = extractInquitPart(sentence)
         if (inquitPart != null) {
-            classifyByKeywords(inquitPart.lowercase())?.let { return it }
+            classifyByKeywords(inquitPart.lowercase(), hasBang = '!' in sentence)?.let { return it }
         }
 
         // 2. Słowa kluczowe w całym zdaniu (mają pierwszeństwo nad samą interpunkcją)
         val lower = sentence.lowercase()
-        classifyByKeywords(lower)?.let { return it }
+        val hasBang = '!' in sentence
+        classifyByKeywords(lower, hasBang)?.let { return it }
 
         // 3. Reguły interpunkcyjne i wielkie litery
         val trimmed = sentence.trimEnd { it == ' ' || it == '”' || it == '"' || it == ')' }
         if (trimmed.endsWith("?!") || trimmed.endsWith("!?") || trimmed.endsWith('?')) {
             return Emotion.QUESTION
         }
-        if ('!' in sentence || hasAllCapsWord(sentence)) {
-            return Emotion.ANGER
+        if (hasBang) {
+            // Pojedynczy wykrzyknik bywa radością, zwykłym podkreśleniem albo gniewem; gniew
+            // zakładamy tylko przy mocnych sygnałach (!!, słowo wielkimi literami).
+            if ("!!" in sentence || hasAllCapsWord(sentence)) return Emotion.ANGER
+            if (POSITIVE_EXCLAMATION_KEYWORDS.any { containsWordStem(lower, it) }) return Emotion.JOY
+            return Emotion.NEUTRAL
         }
-        if ("..." in sentence || '…' in sentence) {
-            return Emotion.SADNESS
-        }
+        // Skróty (NASA, USB) nie są krzykiem: potrzeba co najmniej dwóch słów wielkimi literami.
+        if (countAllCapsWords(sentence) >= 2) return Emotion.ANGER
+        // Wielokropek kończący dłuższą narrację nastraja melancholijnie; krótkie "Hmm..." i
+        // dialogi to zwykłe zawahanie, model sam zwalnia na "...".
+        val endsWithEllipsis = trimmed.endsWith("...") || trimmed.endsWith('…')
+        val startsAsDialogue = trimmed.firstOrNull()?.let { it in "—–-„\"«" } == true
+        if (endsWithEllipsis && !startsAsDialogue && trimmed.split(' ').size >= 5) return Emotion.SADNESS
         return Emotion.NEUTRAL
     }
 
-    private fun classifyByKeywords(lower: String): Emotion? {
+    private fun classifyByKeywords(lower: String, hasBang: Boolean): Emotion? {
         if (SPECIFIC_SADNESS_INQUIT_PHRASES.any { containsWordStem(lower, it) }) return Emotion.SADNESS
         if (ANGER_KEYWORDS.any { containsWordStem(lower, it) }) return Emotion.ANGER
+        if (hasBang && ANGER_WITH_BANG_KEYWORDS.any { containsWordStem(lower, it) }) return Emotion.ANGER
         if (WHISPER_KEYWORDS.any { containsWordStem(lower, it) }) return Emotion.WHISPER
         if (JOY_KEYWORDS.any { containsWordStem(lower, it) }) return Emotion.JOY
         if (SADNESS_KEYWORDS.any { containsWordStem(lower, it) }) return Emotion.SADNESS
@@ -925,12 +950,28 @@ object EmotionTextAnalyzer {
             val idx = lowerText.indexOf(stem, from)
             if (idx < 0) return false
             val beforeOk = idx == 0 || !lowerText[idx - 1].isLetter()
+            if (beforeOk && precedingWord(lowerText, idx) in NEGATORS) {
+                from = idx + 1
+                continue
+            }
             val endIdx = idx + stem.length
             val afterOk = !requireTrailingBoundary || endIdx >= lowerText.length || !lowerText[endIdx].isLetter()
             if (beforeOk && afterOk) return true
             from = idx + 1
         }
     }
+
+    /** Słowo tuż przed pozycją [idx] ("nie kocham" -> "nie"), albo null. */
+    private fun precedingWord(text: String, idx: Int): String? {
+        var end = idx
+        while (end > 0 && text[end - 1] == ' ') end--
+        var start = end
+        while (start > 0 && text[start - 1].isLetter()) start--
+        return if (start < end) text.substring(start, end) else null
+    }
+
+    private fun countAllCapsWords(sentence: String): Int =
+        sentence.split(NON_LETTER_SPLIT_REGEX).count { w -> w.length >= 4 && w.all { it.isUpperCase() } }
 
     private fun hasAllCapsWord(sentence: String): Boolean {
         var len = 0

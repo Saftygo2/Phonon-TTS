@@ -82,7 +82,7 @@ class SettingsStore(private val context: Context) {
 
     val preferences: Flow<AppPreferences> = context.phononDataStore.data.map { prefs ->
         AppPreferences(
-            hfToken = prefs[Keys.HF_TOKEN_ENC]?.let(::decryptToken).orEmpty(),
+            hfToken = prefs[Keys.HF_TOKEN_ENC]?.let(::decryptTokenCached).orEmpty(),
             activeModelId = prefs[Keys.ACTIVE_MODEL_ID] ?: ModelCatalog.DEFAULT_MODEL_ID,
             activeVoiceByModel = parseVoicesMap(prefs[Keys.ACTIVE_VOICES_JSON]),
             dialogueVoiceByModel = parseVoicesMap(prefs[Keys.DIALOGUE_VOICES_JSON]),
@@ -112,6 +112,7 @@ class SettingsStore(private val context: Context) {
         context.phononDataStore.edit { prefs ->
             if (trimmed.isEmpty()) {
                 prefs.remove(Keys.HF_TOKEN_ENC)
+                lastDecryptedToken = null
             } else {
                 prefs[Keys.HF_TOKEN_ENC] = encryptToken(trimmed)
             }
@@ -318,6 +319,13 @@ class SettingsStore(private val context: Context) {
         return "gcm:$ivB64:$ctB64"
     }
 
+    private fun decryptTokenCached(stored: String): String {
+        lastDecryptedToken?.let { (cipherText, plain) -> if (cipherText == stored) return plain }
+        val plain = decryptToken(stored)
+        if (plain.isNotEmpty()) lastDecryptedToken = stored to plain
+        return plain
+    }
+
     private fun decryptToken(stored: String): String {
         if (stored.startsWith("plain:")) {
             return runCatching {
@@ -384,5 +392,12 @@ class SettingsStore(private val context: Context) {
             )
         }
         return array.toString()
+    }
+
+    private companion object {
+        // Odszyfrowanie przez Keystore jest kosztowne, a ustawienia są czytane przy każdym żądaniu TTS
+        // oraz przy tworzeniu kolejnych instancji SettingsStore (np. w PhononReaderService).
+        @Volatile
+        var lastDecryptedToken: Pair<String, String>? = null
     }
 }

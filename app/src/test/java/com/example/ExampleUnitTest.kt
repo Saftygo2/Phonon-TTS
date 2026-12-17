@@ -192,7 +192,7 @@ class ExampleUnitTest {
 
     @Test
     fun emotionTextAnalyzerMergesShortSegmentsAndZeroesIntraParagraphPauses() {
-        val mergedParagraph = "O nie! Wszyscy popatrzyli w kierunku ciężkiej bramy w zupełnej ciszy.\n" +
+        val mergedParagraph = "Uwaga! Wszyscy popatrzyli w kierunku ciężkiej bramy w zupełnej ciszy.\n" +
             "Pierwsze długie zdanie opisujące spokojny poranek nad szerokim jeziorem. Drugie równie długie zdanie zamykające ten sam akapit spokojną myślą.\n" +
             "Ostatni akapit."
 
@@ -203,9 +203,9 @@ class ExampleUnitTest {
             batchNeutralSentences = false,
         )
 
-        // Akapit 1: "O nie!" (< 40 znaków) połączone z kolejnym zdaniem z zachowaniem wyższego priorytetu ANGER
+        // Akapit 1: "Uwaga!" (< 40 znaków) połączone z kolejnym zdaniem z zachowaniem wyższego priorytetu ANGER
         assertEquals(4, analyzed.size)
-        assertEquals("O nie! Wszyscy popatrzyli w kierunku ciężkiej bramy w zupełnej ciszy.", analyzed[0].text)
+        assertEquals("Uwaga! Wszyscy popatrzyli w kierunku ciężkiej bramy w zupełnej ciszy.", analyzed[0].text)
         assertEquals(Emotion.ANGER, analyzed[0].prosody.emotion)
         assertEquals(300, analyzed[0].prosody.pauseAfterMs)
 
