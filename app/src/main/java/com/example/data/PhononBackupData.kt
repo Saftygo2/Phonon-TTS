@@ -1,6 +1,7 @@
 package com.example.data
 
 import com.example.phonon.EmotionTextAnalyzer
+import com.example.phonon.SamplingTemperature
 import com.example.phonon.TextSegmenter
 
 /**
@@ -16,6 +17,8 @@ data class PhononBackupData(
     val paragraphPauseMs: Int = TextSegmenter.DEFAULT_PARAGRAPH_PAUSE_MS,
     val autoProsodyEnabled: Boolean = true,
     val expressionIntensityPercent: Int = EmotionTextAnalyzer.DEFAULT_EXPRESSION_INTENSITY_PERCENT,
+    val samplingTemperaturePercent: Int = SamplingTemperature.DEFAULT_PERCENT,
+    val dynamicTemperatureEnabled: Boolean = false,
     val polishNormalizationEnabled: Boolean = true,
     val smartBatterySaverEnabled: Boolean = true,
     val lookaheadPrefetchEnabled: Boolean = true,
@@ -39,6 +42,8 @@ data class PhononBackupData(
         appendField(sb, "paragraphPauseMs", paragraphPauseMs, comma = true)
         appendField(sb, "autoProsodyEnabled", autoProsodyEnabled, comma = true)
         appendField(sb, "expressionIntensityPercent", expressionIntensityPercent, comma = true)
+        appendField(sb, "samplingTemperaturePercent", samplingTemperaturePercent, comma = true)
+        appendField(sb, "dynamicTemperatureEnabled", dynamicTemperatureEnabled, comma = true)
         appendField(sb, "polishNormalizationEnabled", polishNormalizationEnabled, comma = true)
         appendField(sb, "smartBatterySaverEnabled", smartBatterySaverEnabled, comma = true)
         appendField(sb, "lookaheadPrefetchEnabled", lookaheadPrefetchEnabled, comma = true)
@@ -74,6 +79,8 @@ data class PhononBackupData(
                 paragraphPauseMs = prefs.paragraphPauseMs,
                 autoProsodyEnabled = prefs.autoProsodyEnabled,
                 expressionIntensityPercent = prefs.expressionIntensityPercent,
+                samplingTemperaturePercent = prefs.samplingTemperaturePercent,
+                dynamicTemperatureEnabled = prefs.dynamicTemperatureEnabled,
                 polishNormalizationEnabled = prefs.polishNormalizationEnabled,
                 smartBatterySaverEnabled = prefs.smartBatterySaverEnabled,
                 lookaheadPrefetchEnabled = prefs.lookaheadPrefetchEnabled,
@@ -108,6 +115,8 @@ data class PhononBackupData(
                 "paragraphPauseMs",
                 "autoProsodyEnabled",
                 "expressionIntensityPercent",
+                "samplingTemperaturePercent",
+                "dynamicTemperatureEnabled",
                 "polishNormalizationEnabled",
                 "narratorVoice",
                 "dialogueVoice",
@@ -163,6 +172,10 @@ data class PhononBackupData(
                     parsed["expressionIntensityPercent"],
                     EmotionTextAnalyzer.DEFAULT_EXPRESSION_INTENSITY_PERCENT,
                 ).coerceIn(0, 150),
+                samplingTemperaturePercent = SamplingTemperature.clampPercent(
+                    optInt(parsed["samplingTemperaturePercent"], SamplingTemperature.DEFAULT_PERCENT),
+                ),
+                dynamicTemperatureEnabled = optBoolean(parsed["dynamicTemperatureEnabled"], false),
                 polishNormalizationEnabled = optBoolean(parsed["polishNormalizationEnabled"], true),
                 smartBatterySaverEnabled = optBoolean(parsed["smartBatterySaverEnabled"], true),
                 lookaheadPrefetchEnabled = optBoolean(parsed["lookaheadPrefetchEnabled"], true),

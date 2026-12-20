@@ -56,6 +56,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -73,6 +74,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.CatalogVoiceEntry
 import com.example.data.ModelCatalog
 import com.example.phonon.LanguageCatalog
+import com.example.phonon.SamplingTemperature
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -86,6 +88,8 @@ fun VoicesSettingsTab(
     onParagraphPauseChange: (Int) -> Unit,
     onAutoProsodyEnabledChange: (Boolean) -> Unit,
     onExpressionIntensityChange: (Int) -> Unit,
+    onSamplingTemperatureChange: (Int) -> Unit,
+    onDynamicTemperatureEnabledChange: (Boolean) -> Unit,
     onPolishNormalizationEnabledChange: (Boolean) -> Unit,
     onAutoEnglishPronunciationEnabledChange: (Boolean) -> Unit,
     onSkipFootnotesAndSeparatorsChange: (Boolean) -> Unit,
@@ -371,6 +375,89 @@ fun VoicesSettingsTab(
                             valueRange = 0f..150f,
                             steps = 29,
                             modifier = Modifier.testTag("expression_intensity_slider"),
+                        )
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "Temperatura próbkowania (ekspresja modelu)",
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = if (state.samplingTemperaturePercent == SamplingTemperature.DEFAULT_PERCENT) {
+                                    "${SamplingTemperature.format(state.samplingTemperaturePercent)} (domyślna)"
+                                } else {
+                                    SamplingTemperature.format(state.samplingTemperaturePercent)
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        Slider(
+                            value = state.samplingTemperaturePercent.toFloat(),
+                            onValueChange = { raw ->
+                                onSamplingTemperatureChange(SamplingTemperature.snapPercent(raw.roundToInt()))
+                            },
+                            valueRange = SamplingTemperature.MIN_PERCENT.toFloat()..SamplingTemperature.MAX_PERCENT.toFloat(),
+                            steps = (SamplingTemperature.MAX_PERCENT / SamplingTemperature.STEP_PERCENT) - 1,
+                            modifier = Modifier.testTag("sampling_temperature_slider"),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "0.00 = równy lektor • 0.30 = domyślna silnika • 0.50–0.80 = żywsza intonacja (wyżej może pogarszać wymowę).",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (state.samplingTemperaturePercent != SamplingTemperature.DEFAULT_PERCENT) {
+                                TextButton(
+                                    onClick = { onSamplingTemperatureChange(SamplingTemperature.DEFAULT_PERCENT) },
+                                    modifier = Modifier.testTag("reset_sampling_temperature_button"),
+                                ) {
+                                    Text("Domyślna")
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                "Dynamiczna temperatura dla emocji i dialogów",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Text(
+                                if (state.dynamicTemperatureEnabled && state.autoProsodyEnabled) {
+                                    "Aktywna: +0.10 dialog, +0.15 pytanie, +0.20 radość/złość (skalowane ekspresją)"
+                                } else {
+                                    "Wyłączona (stała temperatura dla każdego zdania)"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = state.dynamicTemperatureEnabled,
+                            onCheckedChange = onDynamicTemperatureEnabledChange,
+                            enabled = state.autoProsodyEnabled,
+                            modifier = Modifier.testTag("dynamic_temperature_switch"),
                         )
                     }
 

@@ -393,6 +393,8 @@ class PhononReaderService : Service() {
                     paragraphPauseMs = prefs.paragraphPauseMs,
                     autoProsodyEnabled = prefs.autoProsodyEnabled,
                     expressionIntensityPercent = prefs.expressionIntensityPercent,
+                    samplingTemperaturePercent = prefs.samplingTemperaturePercent,
+                    dynamicTemperatureEnabled = prefs.dynamicTemperatureEnabled,
                     polishNormalizationEnabled = prefs.polishNormalizationEnabled,
                     customDictionary = prefs.customDictionary.associate { it.original to it.phonetic },
                     batchNeutralSentences = prefs.smartBatterySaverEnabled,

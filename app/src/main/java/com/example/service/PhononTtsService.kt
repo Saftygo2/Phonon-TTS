@@ -15,6 +15,7 @@ import com.example.data.SettingsStore
 import com.example.phonon.EmotionTextAnalyzer
 import com.example.phonon.LanguageCatalog
 import com.example.phonon.PhononEngineManager
+import com.example.phonon.SamplingTemperature
 import com.example.phonon.TextSegmenter
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
@@ -218,6 +219,10 @@ class PhononTtsService : TextToSpeechService() {
                     sentences = sentences,
                     systemRate = systemRate,
                     systemPitch = systemPitch,
+                    autoProsodyEnabled = prefs.autoProsodyEnabled,
+                    expressionIntensityPercent = prefs.expressionIntensityPercent,
+                    samplingTemperaturePercent = prefs.samplingTemperaturePercent,
+                    dynamicTemperatureEnabled = prefs.dynamicTemperatureEnabled,
                     polishNormalizationEnabled = prefs.polishNormalizationEnabled,
                     customDictionary = customDict,
                     skipFootnotesAndSeparators = prefs.skipFootnotesAndSeparators,
@@ -249,6 +254,14 @@ class PhononTtsService : TextToSpeechService() {
                         pitchFactor = effectivePitch,
                         volumeFactor = sentence.prosody.volume,
                         emotion = sentence.prosody.emotion,
+                        samplingTemperature = SamplingTemperature.resolve(
+                            baseTemperaturePercent = prefs.samplingTemperaturePercent,
+                            dynamicEnabled = prefs.dynamicTemperatureEnabled,
+                            autoProsodyEnabled = prefs.autoProsodyEnabled,
+                            expressionIntensityPercent = prefs.expressionIntensityPercent,
+                            emotion = sentence.prosody.emotion,
+                            isDialogue = sentence.isDialogue,
+                        ),
                         polishNormalizationEnabled = prefs.polishNormalizationEnabled,
                         customDictionary = customDict,
                         skipFootnotesAndSeparators = prefs.skipFootnotesAndSeparators,

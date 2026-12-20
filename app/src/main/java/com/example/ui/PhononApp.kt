@@ -348,6 +348,8 @@ fun PhononApp(
                                 onParagraphPauseChange = viewModel::updateParagraphPauseMs,
                                 onAutoProsodyEnabledChange = viewModel::updateAutoProsodyEnabled,
                                 onExpressionIntensityChange = viewModel::updateExpressionIntensityPercent,
+                                onSamplingTemperatureChange = viewModel::updateSamplingTemperaturePercent,
+                                onDynamicTemperatureEnabledChange = viewModel::updateDynamicTemperatureEnabled,
                                 onPolishNormalizationEnabledChange = viewModel::updatePolishNormalizationEnabled,
                                 onAutoEnglishPronunciationEnabledChange = viewModel::updateAutoEnglishPronunciationEnabled,
                                 onSkipFootnotesAndSeparatorsChange = viewModel::updateSkipFootnotesAndSeparators,

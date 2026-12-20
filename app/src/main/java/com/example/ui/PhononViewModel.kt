@@ -19,6 +19,7 @@ import com.example.phonon.EmotionTextAnalyzer
 import com.example.phonon.EngineLoadState
 import com.example.phonon.LanguageCatalog
 import com.example.phonon.PhononEngineManager
+import com.example.phonon.SamplingTemperature
 import com.example.phonon.SynthesisMetrics
 import com.example.phonon.TextSegmenter
 import com.example.service.PhononReaderService
@@ -60,6 +61,8 @@ data class PhononUiState(
     val paragraphPauseMs: Int = TextSegmenter.DEFAULT_PARAGRAPH_PAUSE_MS,
     val autoProsodyEnabled: Boolean = true,
     val expressionIntensityPercent: Int = EmotionTextAnalyzer.DEFAULT_EXPRESSION_INTENSITY_PERCENT,
+    val samplingTemperaturePercent: Int = SamplingTemperature.DEFAULT_PERCENT,
+    val dynamicTemperatureEnabled: Boolean = false,
     val polishNormalizationEnabled: Boolean = true,
     val smartBatterySaverEnabled: Boolean = true,
     val lookaheadPrefetchEnabled: Boolean = true,
@@ -229,6 +232,8 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
                         paragraphPauseMs = prefs.paragraphPauseMs,
                         autoProsodyEnabled = prefs.autoProsodyEnabled,
                         expressionIntensityPercent = prefs.expressionIntensityPercent,
+                        samplingTemperaturePercent = prefs.samplingTemperaturePercent,
+                        dynamicTemperatureEnabled = prefs.dynamicTemperatureEnabled,
                         polishNormalizationEnabled = prefs.polishNormalizationEnabled,
                         smartBatterySaverEnabled = prefs.smartBatterySaverEnabled,
                         lookaheadPrefetchEnabled = prefs.lookaheadPrefetchEnabled,
@@ -360,6 +365,17 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
         val snapped = ((percent + 2) / 5 * 5).coerceIn(0, 150)
         _uiState.update { it.copy(expressionIntensityPercent = snapped) }
         viewModelScope.launch { settingsStore.setExpressionIntensityPercent(snapped) }
+    }
+
+    fun updateSamplingTemperaturePercent(percent: Int) {
+        val snapped = SamplingTemperature.snapPercent(percent)
+        _uiState.update { it.copy(samplingTemperaturePercent = snapped) }
+        viewModelScope.launch { settingsStore.setSamplingTemperaturePercent(snapped) }
+    }
+
+    fun updateDynamicTemperatureEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(dynamicTemperatureEnabled = enabled) }
+        viewModelScope.launch { settingsStore.setDynamicTemperatureEnabled(enabled) }
     }
 
     fun updatePolishNormalizationEnabled(enabled: Boolean) {
@@ -574,6 +590,8 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
                         paragraphPauseMs = state.paragraphPauseMs,
                         autoProsodyEnabled = state.autoProsodyEnabled,
                         expressionIntensityPercent = state.expressionIntensityPercent,
+                        samplingTemperaturePercent = state.samplingTemperaturePercent,
+                        dynamicTemperatureEnabled = state.dynamicTemperatureEnabled,
                         polishNormalizationEnabled = state.polishNormalizationEnabled,
                         customDictionary = state.customDictionary.associate { it.original to it.phonetic },
                         batchNeutralSentences = state.smartBatterySaverEnabled,
@@ -689,6 +707,8 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
                     paragraphPauseMs = stateSnapshot.paragraphPauseMs,
                     autoProsodyEnabled = if (previewVoiceTag == null) stateSnapshot.autoProsodyEnabled else false,
                     expressionIntensityPercent = stateSnapshot.expressionIntensityPercent,
+                    samplingTemperaturePercent = stateSnapshot.samplingTemperaturePercent,
+                    dynamicTemperatureEnabled = if (previewVoiceTag == null) stateSnapshot.dynamicTemperatureEnabled else false,
                     polishNormalizationEnabled = stateSnapshot.polishNormalizationEnabled,
                     customDictionary = stateSnapshot.customDictionary.associate { it.original to it.phonetic },
                     batchNeutralSentences = stateSnapshot.smartBatterySaverEnabled,

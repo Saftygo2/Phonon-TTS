@@ -12,6 +12,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.phonon.EmotionTextAnalyzer
+import com.example.phonon.SamplingTemperature
 import com.example.phonon.TextSegmenter
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -43,6 +44,8 @@ data class AppPreferences(
     val paragraphPauseMs: Int = TextSegmenter.DEFAULT_PARAGRAPH_PAUSE_MS,
     val autoProsodyEnabled: Boolean = true,
     val expressionIntensityPercent: Int = EmotionTextAnalyzer.DEFAULT_EXPRESSION_INTENSITY_PERCENT,
+    val samplingTemperaturePercent: Int = SamplingTemperature.DEFAULT_PERCENT,
+    val dynamicTemperatureEnabled: Boolean = false,
     val polishNormalizationEnabled: Boolean = true,
     val smartBatterySaverEnabled: Boolean = true,
     val lookaheadPrefetchEnabled: Boolean = true,
@@ -71,6 +74,8 @@ class SettingsStore(private val context: Context) {
         val PARAGRAPH_PAUSE_MS = intPreferencesKey("paragraph_pause_ms")
         val AUTO_PROSODY_ENABLED = booleanPreferencesKey("auto_prosody_enabled")
         val EXPRESSION_INTENSITY_PERCENT = intPreferencesKey("expression_intensity_percent")
+        val SAMPLING_TEMPERATURE_PERCENT = intPreferencesKey("sampling_temperature_percent")
+        val DYNAMIC_TEMPERATURE_ENABLED = booleanPreferencesKey("dynamic_temperature_enabled")
         val POLISH_NORMALIZATION_ENABLED = booleanPreferencesKey("polish_normalization_enabled")
         val SMART_BATTERY_SAVER_ENABLED = booleanPreferencesKey("smart_battery_saver_enabled")
         val LOOKAHEAD_PREFETCH_ENABLED = booleanPreferencesKey("lookahead_prefetch_enabled")
@@ -93,6 +98,10 @@ class SettingsStore(private val context: Context) {
             autoProsodyEnabled = prefs[Keys.AUTO_PROSODY_ENABLED] ?: true,
             expressionIntensityPercent = (prefs[Keys.EXPRESSION_INTENSITY_PERCENT]
                 ?: EmotionTextAnalyzer.DEFAULT_EXPRESSION_INTENSITY_PERCENT).coerceIn(0, 150),
+            samplingTemperaturePercent = SamplingTemperature.clampPercent(
+                prefs[Keys.SAMPLING_TEMPERATURE_PERCENT] ?: SamplingTemperature.DEFAULT_PERCENT,
+            ),
+            dynamicTemperatureEnabled = prefs[Keys.DYNAMIC_TEMPERATURE_ENABLED] ?: false,
             polishNormalizationEnabled = prefs[Keys.POLISH_NORMALIZATION_ENABLED] ?: true,
             smartBatterySaverEnabled = prefs[Keys.SMART_BATTERY_SAVER_ENABLED] ?: true,
             lookaheadPrefetchEnabled = prefs[Keys.LOOKAHEAD_PREFETCH_ENABLED] ?: true,
@@ -181,6 +190,18 @@ class SettingsStore(private val context: Context) {
         }
     }
 
+    suspend fun setSamplingTemperaturePercent(percent: Int) {
+        context.phononDataStore.edit { prefs ->
+            prefs[Keys.SAMPLING_TEMPERATURE_PERCENT] = SamplingTemperature.clampPercent(percent)
+        }
+    }
+
+    suspend fun setDynamicTemperatureEnabled(enabled: Boolean) {
+        context.phononDataStore.edit { prefs ->
+            prefs[Keys.DYNAMIC_TEMPERATURE_ENABLED] = enabled
+        }
+    }
+
     suspend fun setPolishNormalizationEnabled(enabled: Boolean) {
         context.phononDataStore.edit { prefs ->
             prefs[Keys.POLISH_NORMALIZATION_ENABLED] = enabled
@@ -250,6 +271,9 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.PARAGRAPH_PAUSE_MS] = backup.paragraphPauseMs.coerceIn(0, 1000)
             prefs[Keys.AUTO_PROSODY_ENABLED] = backup.autoProsodyEnabled
             prefs[Keys.EXPRESSION_INTENSITY_PERCENT] = backup.expressionIntensityPercent.coerceIn(0, 150)
+            prefs[Keys.SAMPLING_TEMPERATURE_PERCENT] =
+                SamplingTemperature.clampPercent(backup.samplingTemperaturePercent)
+            prefs[Keys.DYNAMIC_TEMPERATURE_ENABLED] = backup.dynamicTemperatureEnabled
             prefs[Keys.POLISH_NORMALIZATION_ENABLED] = backup.polishNormalizationEnabled
             prefs[Keys.SMART_BATTERY_SAVER_ENABLED] = backup.smartBatterySaverEnabled
             prefs[Keys.LOOKAHEAD_PREFETCH_ENABLED] = backup.lookaheadPrefetchEnabled

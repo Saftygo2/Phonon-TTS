@@ -243,4 +243,37 @@ class PolishFixesUnitTest {
             "Po premierze oraz z premierem." to "Po premierze oraz z premierem.",
         )
     }
+
+    @Test
+    fun samplingTemperatureResolutionAndBounds() {
+        val temp = com.example.phonon.SamplingTemperature
+
+        assertEquals(0.30f, temp.resolve(30, dynamicEnabled = false, autoProsodyEnabled = true, 100, com.example.phonon.Emotion.JOY, isDialogue = true), 0.001f)
+        assertEquals(0.30f, temp.resolve(30, dynamicEnabled = true, autoProsodyEnabled = false, 100, com.example.phonon.Emotion.JOY, isDialogue = true), 0.001f)
+        assertEquals(0.30f, temp.resolve(30, dynamicEnabled = true, autoProsodyEnabled = true, 100, com.example.phonon.Emotion.NEUTRAL, isDialogue = false), 0.001f)
+        assertEquals(0.40f, temp.resolve(30, dynamicEnabled = true, autoProsodyEnabled = true, 100, com.example.phonon.Emotion.NEUTRAL, isDialogue = true), 0.001f)
+        assertEquals(0.45f, temp.resolve(30, dynamicEnabled = true, autoProsodyEnabled = true, 100, com.example.phonon.Emotion.QUESTION, isDialogue = false), 0.001f)
+        assertEquals(0.60f, temp.resolve(30, dynamicEnabled = true, autoProsodyEnabled = true, 100, com.example.phonon.Emotion.JOY, isDialogue = true), 0.001f)
+        assertEquals(0.25f, temp.resolve(30, dynamicEnabled = true, autoProsodyEnabled = true, 100, com.example.phonon.Emotion.WHISPER, isDialogue = false), 0.001f)
+        assertEquals(0.45f, temp.resolve(30, dynamicEnabled = true, autoProsodyEnabled = true, 50, com.example.phonon.Emotion.JOY, isDialogue = true), 0.001f)
+        assertEquals(1.00f, temp.resolve(90, dynamicEnabled = true, autoProsodyEnabled = true, 150, com.example.phonon.Emotion.ANGER, isDialogue = true), 0.001f)
+        assertEquals(0.00f, temp.resolve(0, dynamicEnabled = true, autoProsodyEnabled = true, 100, com.example.phonon.Emotion.WHISPER, isDialogue = false), 0.001f)
+        assertEquals("0.30", temp.format(30))
+        assertEquals(35, temp.snapPercent(33))
+    }
+
+    @Test
+    fun backupRoundTripPreservesSamplingTemperature() {
+        val original = com.example.data.PhononBackupData(
+            samplingTemperaturePercent = 55,
+            dynamicTemperatureEnabled = true,
+        )
+        val decoded = com.example.data.PhononBackupData.fromJson(original.toJsonString())
+        assertEquals(55, decoded.samplingTemperaturePercent)
+        assertTrue(decoded.dynamicTemperatureEnabled)
+
+        val legacy = com.example.data.PhononBackupData.fromJson("""{"version": 1, "autoProsodyEnabled": true}""")
+        assertEquals(30, legacy.samplingTemperaturePercent)
+        assertFalse(legacy.dynamicTemperatureEnabled)
+    }
 }

@@ -132,6 +132,7 @@ object PhononEngineManager {
     private var loadedTts: PhononTTS? = null
     private var loadedLanguageIso1: String? = null
     private var loadedVoiceName: String? = null
+    private var loadedTemperature: Float? = null
 
     private val _loadState = MutableStateFlow<EngineLoadState>(EngineLoadState.Idle)
     val loadState: StateFlow<EngineLoadState> = _loadState.asStateFlow()
@@ -244,6 +245,7 @@ object PhononEngineManager {
         loadedMetadata = null
         loadedLanguageIso1 = null
         loadedVoiceName = null
+        loadedTemperature = null
         _loadState.value = EngineLoadState.Idle
     }
 
@@ -507,6 +509,18 @@ object PhononEngineManager {
         }
     }
 
+    private fun applyTemperatureOnFfiThread(tts: PhononTTS, temperature: Float) {
+        val clamped = temperature.coerceIn(0.0f, SamplingTemperature.MAX_PERCENT / 100f)
+        val current = loadedTemperature
+        if (current != null && kotlin.math.abs(current - clamped) < 0.001f) return
+        runCatching {
+            tts.setTemperature(clamped)
+            loadedTemperature = clamped
+        }.onFailure { err ->
+            Log.w(TAG, "Failed to set sampling temperature=$clamped", err)
+        }
+    }
+
     /**
      * Syntetyzuje pojedyncze zdanie na jednowątkowym executorze FFI (włącznie ze zmianą
      * głosu `.safetensors` bez przeładowywania modelu GGUF), przetwarza audio w czasie
@@ -522,6 +536,7 @@ object PhononEngineManager {
         pitchFactor: Float,
         volumeFactor: Float,
         emotion: Emotion = Emotion.NEUTRAL,
+        samplingTemperature: Float = SamplingTemperature.percentToFloat(SamplingTemperature.DEFAULT_PERCENT),
         polishNormalizationEnabled: Boolean = true,
         customDictionary: Map<String, String> = emptyMap(),
         skipFootnotesAndSeparators: Boolean = true,
@@ -550,6 +565,7 @@ object PhononEngineManager {
             }
 
             applyLanguageAndVoiceOnFfiThread(tts, ready.voices, languageIso1, voiceName)
+            applyTemperatureOnFfiThread(tts, samplingTemperature)
 
             val sonic = SonicAudioProcessor(
                 sampleRate = ready.sampleRate,
@@ -608,6 +624,10 @@ object PhononEngineManager {
         sentences: List<AnalyzedSentence>,
         systemRate: Float,
         systemPitch: Float,
+        autoProsodyEnabled: Boolean = true,
+        expressionIntensityPercent: Int = EmotionTextAnalyzer.DEFAULT_EXPRESSION_INTENSITY_PERCENT,
+        samplingTemperaturePercent: Int = SamplingTemperature.DEFAULT_PERCENT,
+        dynamicTemperatureEnabled: Boolean = false,
         polishNormalizationEnabled: Boolean,
         customDictionary: Map<String, String>,
         skipFootnotesAndSeparators: Boolean = true,
@@ -647,6 +667,10 @@ object PhononEngineManager {
                             dialogueVoice = dialogueVoiceName?.takeIf { it.isNotBlank() && it in ready.voices },
                             baseSpeed = systemRate,
                             basePitch = systemPitch,
+                            autoProsodyEnabled = autoProsodyEnabled,
+                            expressionIntensityPercent = expressionIntensityPercent,
+                            samplingTemperaturePercent = samplingTemperaturePercent,
+                            dynamicTemperatureEnabled = dynamicTemperatureEnabled,
                             polishNormalizationEnabled = polishNormalizationEnabled,
                             customDictionary = customDictionary,
                             skipFootnotesAndSeparators = skipFootnotesAndSeparators,
@@ -720,6 +744,8 @@ object PhononEngineManager {
         paragraphPauseMs: Int = TextSegmenter.DEFAULT_PARAGRAPH_PAUSE_MS,
         autoProsodyEnabled: Boolean = true,
         expressionIntensityPercent: Int = EmotionTextAnalyzer.DEFAULT_EXPRESSION_INTENSITY_PERCENT,
+        samplingTemperaturePercent: Int = SamplingTemperature.DEFAULT_PERCENT,
+        dynamicTemperatureEnabled: Boolean = false,
         polishNormalizationEnabled: Boolean = true,
         customDictionary: Map<String, String> = emptyMap(),
         batchNeutralSentences: Boolean = true,
@@ -773,6 +799,10 @@ object PhononEngineManager {
                         sentences = sentences,
                         speechRatePercent = speechRatePercent,
                         pitchPercent = pitchPercent,
+                        autoProsodyEnabled = autoProsodyEnabled,
+                        expressionIntensityPercent = expressionIntensityPercent,
+                        samplingTemperaturePercent = samplingTemperaturePercent,
+                        dynamicTemperatureEnabled = dynamicTemperatureEnabled,
                         polishNormalizationEnabled = polishNormalizationEnabled,
                         customDictionary = customDictionary,
                         skipFootnotesAndSeparators = skipFootnotesAndSeparators,
@@ -864,6 +894,17 @@ object PhononEngineManager {
                         narratorVoice
                     }
                     applyLanguageAndVoiceOnFfiThread(tts, ready.voices, languageIso1, targetVoice)
+                    applyTemperatureOnFfiThread(
+                        tts,
+                        SamplingTemperature.resolve(
+                            baseTemperaturePercent = samplingTemperaturePercent,
+                            dynamicEnabled = dynamicTemperatureEnabled,
+                            autoProsodyEnabled = autoProsodyEnabled,
+                            expressionIntensityPercent = expressionIntensityPercent,
+                            emotion = sentence.prosody.emotion,
+                            isDialogue = sentence.isDialogue,
+                        ),
+                    )
 
                     val sonic = SonicAudioProcessor(
                         sampleRate = sampleRate,
@@ -976,6 +1017,10 @@ object PhononEngineManager {
         sentences: List<AnalyzedSentence>,
         speechRatePercent: Int,
         pitchPercent: Int,
+        autoProsodyEnabled: Boolean = true,
+        expressionIntensityPercent: Int = EmotionTextAnalyzer.DEFAULT_EXPRESSION_INTENSITY_PERCENT,
+        samplingTemperaturePercent: Int = SamplingTemperature.DEFAULT_PERCENT,
+        dynamicTemperatureEnabled: Boolean = false,
         polishNormalizationEnabled: Boolean,
         customDictionary: Map<String, String>,
         skipFootnotesAndSeparators: Boolean,
@@ -1058,6 +1103,10 @@ object PhononEngineManager {
                                     dialogueVoice = dialogueVoiceName?.takeIf { it.isNotBlank() && it in readyOnFfi.voices },
                                     baseSpeed = baseSpeed,
                                     basePitch = basePitch,
+                                    autoProsodyEnabled = autoProsodyEnabled,
+                                    expressionIntensityPercent = expressionIntensityPercent,
+                                    samplingTemperaturePercent = samplingTemperaturePercent,
+                                    dynamicTemperatureEnabled = dynamicTemperatureEnabled,
                                     polishNormalizationEnabled = polishNormalizationEnabled,
                                     customDictionary = customDictionary,
                                     skipFootnotesAndSeparators = skipFootnotesAndSeparators,
@@ -1261,6 +1310,8 @@ object PhononEngineManager {
         paragraphPauseMs: Int,
         autoProsodyEnabled: Boolean,
         expressionIntensityPercent: Int,
+        samplingTemperaturePercent: Int = SamplingTemperature.DEFAULT_PERCENT,
+        dynamicTemperatureEnabled: Boolean = false,
         polishNormalizationEnabled: Boolean,
         customDictionary: Map<String, String>,
         batchNeutralSentences: Boolean,
@@ -1325,6 +1376,17 @@ object PhononEngineManager {
                             narratorVoice
                         }
                         applyLanguageAndVoiceOnFfiThread(tts, ready.voices, languageIso1, targetVoice)
+                        applyTemperatureOnFfiThread(
+                            tts,
+                            SamplingTemperature.resolve(
+                                baseTemperaturePercent = samplingTemperaturePercent,
+                                dynamicEnabled = dynamicTemperatureEnabled,
+                                autoProsodyEnabled = autoProsodyEnabled,
+                                expressionIntensityPercent = expressionIntensityPercent,
+                                emotion = sentence.prosody.emotion,
+                                isDialogue = sentence.isDialogue,
+                            ),
+                        )
 
                         val sonic = SonicAudioProcessor(
                             sampleRate = sampleRate,
@@ -1408,6 +1470,10 @@ object PhononEngineManager {
         dialogueVoice: String?,
         baseSpeed: Float,
         basePitch: Float,
+        autoProsodyEnabled: Boolean = true,
+        expressionIntensityPercent: Int = EmotionTextAnalyzer.DEFAULT_EXPRESSION_INTENSITY_PERCENT,
+        samplingTemperaturePercent: Int = SamplingTemperature.DEFAULT_PERCENT,
+        dynamicTemperatureEnabled: Boolean = false,
         polishNormalizationEnabled: Boolean,
         customDictionary: Map<String, String>,
         skipFootnotesAndSeparators: Boolean = true,
@@ -1437,6 +1503,17 @@ object PhononEngineManager {
             narratorVoice
         }
         applyLanguageAndVoiceOnFfiThread(tts, ready.voices, languageIso1, targetVoice)
+        applyTemperatureOnFfiThread(
+            tts,
+            SamplingTemperature.resolve(
+                baseTemperaturePercent = samplingTemperaturePercent,
+                dynamicEnabled = dynamicTemperatureEnabled,
+                autoProsodyEnabled = autoProsodyEnabled,
+                expressionIntensityPercent = expressionIntensityPercent,
+                emotion = sentence.prosody.emotion,
+                isDialogue = sentence.isDialogue,
+            ),
+        )
 
         val sonic = SonicAudioProcessor(
             sampleRate = ready.sampleRate,
