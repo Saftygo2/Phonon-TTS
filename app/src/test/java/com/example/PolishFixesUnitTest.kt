@@ -276,4 +276,59 @@ class PolishFixesUnitTest {
         assertEquals(30, legacy.samplingTemperaturePercent)
         assertFalse(legacy.dynamicTemperatureEnabled)
     }
+
+    @Test
+    fun voiceFileNamesAndHeadersAreValidated() {
+        val v = com.example.phonon.VoiceFileUtils
+        assertEquals("Moj glos", v.sanitizeName("Moj glos.safetensors"))
+        assertEquals("zalotny_v2", v.sanitizeName("/storage/../zalotny_v2.SAFETENSORS"))
+        assertEquals(null, v.sanitizeName("default.safetensors"))
+        assertEquals(null, v.sanitizeName("...safetensors"))
+        assertEquals(null, v.sanitizeName(null))
+
+        fun file(headerJson: String, tail: Int = 16): ByteArray {
+            val h = headerJson.toByteArray()
+            val len = ByteArray(8) { i -> ((h.size.toLong() shr (8 * i)) and 0xFF).toByte() }
+            return len + h + ByteArray(tail)
+        }
+        val good = file("""{"voice":{"dtype":"F32","shape":[1,4],"data_offsets":[0,16]}}""")
+        assertTrue(v.looksLikeSafetensors(good.inputStream(), good.size.toLong()))
+        val noDtype = file("""{"x":1}""")
+        assertFalse(v.looksLikeSafetensors(noDtype.inputStream(), noDtype.size.toLong()))
+        val text = "To na pewno nie jest głos, tylko zwykły tekst.".toByteArray()
+        assertFalse(v.looksLikeSafetensors(text.inputStream(), text.size.toLong()))
+        val truncated = good.copyOf(20)
+        assertFalse(v.looksLikeSafetensors(truncated.inputStream(), good.size.toLong()))
+    }
+
+    @Test
+    fun quotedTitleIsNarratorButQuotedSpeechIsDialogue() {
+        val title = EmotionTextAnalyzer.analyze("„Frisco King”\n\n„Frisco King” to serial, który wraca do znajomego schematu.")
+        assertEquals(false, title.any { it.isDialogue })
+        val titleWithLaterQuote = EmotionTextAnalyzer.analyze("„Frisco King” to serial o „rodzinie”.")
+        assertEquals(false, titleWithLaterQuote.any { it.isDialogue })
+        val speech = EmotionTextAnalyzer.analyze("„Chodź tu!” — rzekł stary.")
+        assertEquals(true, speech.all { it.isDialogue })
+        val whole = EmotionTextAnalyzer.analyze("„Nie wiem, co robić.”")
+        assertEquals(true, whole.all { it.isDialogue })
+    }
+
+    @Test
+    fun numberedLabelsAreNotDeclinedButCountedNounsAre() {
+        check(
+            "Próbka 2 brzmi bardzo dobrze." to "Próbka dwa brzmi bardzo dobrze.",
+            "Próbka 3 jest gotowa." to "Próbka trzy jest gotowa.",
+            "Analiza 2 wykazała różnice." to "Analiza dwa wykazała różnice.",
+            "Liczba 15 wzrosła." to "Liczba piętnaście wzrosła.",
+            "Analiza 141 gatunków wykazała różnice." to "Analiza stu czterdziestu jeden gatunków wykazała różnice.",
+            "Analiza 10 firm wykazała różnice." to "Analiza dziesięciu firm wykazała różnice.",
+            "Liczba 5 miast wzrosła." to "Liczba pięciu miast wzrosła.",
+            "Liczba 15 osób wzrosła." to "Liczba piętnastu osób wzrosła.",
+            "Po 10 latach wrócił." to "Po dziesięciu latach wrócił.",
+            "Po 1000 latach wrócił." to "Po tysiącu latach wrócił.",
+            "W 2000 miejscach było czysto." to "W dwóch tysiącach miejscach było czysto.",
+            "W 5 minutach dojedziesz." to "W pięciu minutach dojedziesz.",
+            "Badanie 12 pacjentów trwało rok." to "Badanie dwunastu pacjentów trwało rok.",
+        )
+    }
 }

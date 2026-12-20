@@ -315,9 +315,39 @@ internal object PolishContextFixes {
         RegexOption.IGNORE_CASE,
     )
     private val OKOLO_SINGLE_TIME_NOUN = Regex("""^\s+(?:minut|sekund|godzin|dni|lat)(?!\p{L})""", RegexOption.IGNORE_CASE)
-    private val NEXT_LOWER_WORD = Regex("""^\s+\p{Ll}+""")
+    private val NEXT_LOWER_WORD = Regex("""^\s+(\p{Ll}+)""")
+    // Rzeczownik w dopełniaczu liczby mnogiej po "Analiza 141 ...", w odróżnieniu od orzeczenia
+    // po numerze jak w "Próbka 2 brzmi", "Liczba 15 wzrosła", "Seria 3 była udana".
+    private val GENITIVE_PLURAL_ENDINGS = listOf(
+        "ów", "ych", "ich", "ek", "ań", "eń", "yń", "ń", "ości", "ści", "ców", "ników", "arzy", "iów",
+    )
+    private val GENITIVE_PLURAL_IRREGULAR = setOf(
+        "osób", "ludzi", "dni", "lat", "razy", "sztuk", "par", "minut", "sekund", "godzin", "złotych",
+        "tygodni", "miesięcy", "dzieci", "oczu", "uszu", "koni", "gości", "ptaków", "zwierząt", "kobiet",
+        "mężczyzn", "pacjentów", "przypadków", "próbek", "osobników", "gatunków",
+        "firm", "stron", "miast", "miejsc", "drzew", "szkół", "klas", "gier", "aut",
+    )
+    private fun nextWordLooksLikeCountedNoun(after: String): Boolean {
+        val w = NEXT_LOWER_WORD.find(after)?.groupValues?.get(1) ?: return false
+        if (w in GENITIVE_PLURAL_IRREGULAR) return true
+        return w.length >= 4 && GENITIVE_PLURAL_ENDINGS.any { w.endsWith(it) }
+    }
 
-    fun beforeStandaloneNumbers(text: String): String = GENITIVE_STANDALONE_CONTEXT.replace(text) { m ->
+    // Miejscownik po przyimku: "po 10 latach", "w 5 minutach", "po 1000 latach" (liczebnik >= 2).
+    private val LOCATIVE_PLURAL_CONTEXT = Regex(
+        """(?<![\p{L}\d])([Pp]o|[Ww]e?|[Nn]a|[Pp]rzy|[Oo])\s+(\d{1,6})\s+(\p{L}+(?:ach|ech))(?![\p{L}\d])""",
+    )
+
+    fun beforeStandaloneNumbers(text: String): String =
+        genitiveStandalone(
+            LOCATIVE_PLURAL_CONTEXT.replace(text) { m ->
+                val n = m.groupValues[2].toLongOrNull()
+                if (n == null || n < 2L) m.value
+                else "${m.groupValues[1]} ${PolishNumberWords.cardinalLocative(n)} ${m.groupValues[3]}"
+            },
+        )
+
+    private fun genitiveStandalone(text: String): String = GENITIVE_STANDALONE_CONTEXT.replace(text) { m ->
         val compound = m.groupValues[1]
         val singleWord = m.groupValues[2]
         val rawNum = m.groupValues[3]
@@ -334,7 +364,7 @@ internal object PolishContextFixes {
                 "$singleWord ${PolishNumberWords.cardinalGenitive(n)}"
             }
             lower in GENITIVE_PREPS_STANDALONE -> "$singleWord ${PolishNumberWords.cardinalGenitive(n)}"
-            lower in GENITIVE_GOVERNING_NOUNS && n >= 2L && NEXT_LOWER_WORD.containsMatchIn(after) ->
+            lower in GENITIVE_GOVERNING_NOUNS && n >= 2L && nextWordLooksLikeCountedNoun(after) ->
                 "$singleWord ${PolishNumberWords.cardinalGenitive(n)}"
             else -> m.value
         }

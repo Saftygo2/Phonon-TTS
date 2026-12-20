@@ -1614,6 +1614,24 @@ internal object PolishNumberWords {
         return parts.joinToString(" ")
     }
 
+    fun cardinalLocative(n: Long): String {
+        if (n in 0L..999L) return cardinalGenitive(n)
+        if (n < 0L) return "minus ${cardinalLocative(-n)}"
+        if (n > 999_999L) return cardinalLong(n)
+
+        val thousands = (n / 1000L).toInt()
+        val rem = (n % 1000L).toInt()
+        val parts = ArrayList<String>(2)
+        parts += when (thousands) {
+            1 -> "tysiącu"
+            else -> "${cardinalGenitiveUnderThousand(thousands)} tysiącach"
+        }
+        if (rem > 0) {
+            parts += cardinalGenitiveUnderThousand(rem)
+        }
+        return parts.joinToString(" ")
+    }
+
     private fun cardinalGenitiveUnderThousand(n: Int): String {
         val h = n / 100
         val t = (n % 100) / 10

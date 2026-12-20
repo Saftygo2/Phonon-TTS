@@ -378,6 +378,31 @@ class PhononViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch { settingsStore.setDynamicTemperatureEnabled(enabled) }
     }
 
+    fun importVoiceFromUri(uri: Uri) {
+        val model = _uiState.value.activeModel
+        if (model == null) {
+            _uiState.update { it.copy(errorMessage = "Najpierw zainstaluj i aktywuj model w zakładce „Modele”.") }
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val name = repository.importVoiceFile(model.id, uri)
+                val updated = withContext(Dispatchers.IO) { repository.listInstalledModels() }
+                settingsStore.setActiveVoice(model.id, name)
+                _uiState.update {
+                    it.copy(
+                        installedModels = updated,
+                        activeVoiceId = name,
+                        statusMessage = "Zaimportowano głos „$name” do modelu ${model.displayName}.",
+                        errorMessage = null,
+                    )
+                }
+            } catch (t: Throwable) {
+                _uiState.update { it.copy(errorMessage = t.message ?: "Nie udało się zaimportować głosu.") }
+            }
+        }
+    }
+
     fun updatePolishNormalizationEnabled(enabled: Boolean) {
         _uiState.update { it.copy(polishNormalizationEnabled = enabled) }
         viewModelScope.launch { settingsStore.setPolishNormalizationEnabled(enabled) }

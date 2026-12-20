@@ -6,6 +6,7 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import com.example.phonon.PhononEngineManager
+import com.example.phonon.VoiceFileUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -279,6 +280,69 @@ class ModelRepository(private val context: Context) {
 
         PhononEngineManager.registerVoiceIfLoaded(modelId, safeName, destFile)
         destFile
+    }
+
+    /**
+     * Importuje pojedynczy plik głosu `.safetensors` (np. z Gradium Studio) do `voices/` aktywnego
+     * modelu. Plik jest kopiowany do pliku tymczasowego, sprawdzany i bezpiecznie podmieniany
+     * z kopią zapasową starego głosu, jeśli silnik odrzuci nowy plik. Zwraca nazwę nowego głosu.
+     */
+    suspend fun importVoiceFile(modelId: String, uri: Uri): String = withContext(Dispatchers.IO) {
+        val resolver = context.contentResolver
+        val displayName = resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+        val name = VoiceFileUtils.sanitizeName(displayName ?: uri.lastPathSegment)
+            ?: throw IOException("Nieprawidłowa nazwa pliku głosu (nazwa „default” jest zarezerwowana).")
+        val voicesDir = File(dirForModel(modelId), "voices").apply { mkdirs() }
+        val dest = File(voicesDir, "$name.safetensors")
+        val part = File(voicesDir, "$name.safetensors.part")
+        val backup = File(voicesDir, "$name.safetensors.bak")
+        var hadBackup = false
+        try {
+            val input = resolver.openInputStream(uri) ?: throw IOException("Nie można odczytać wybranego pliku.")
+            input.use { src ->
+                part.outputStream().use { dst ->
+                    val buffer = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val n = src.read(buffer)
+                        if (n < 0) break
+                        total += n
+                        if (total > VoiceFileUtils.MAX_VOICE_FILE_BYTES) {
+                            throw IOException("Plik jest za duży na głos (limit 64 MB).")
+                        }
+                        dst.write(buffer, 0, n)
+                    }
+                }
+            }
+            val valid = part.inputStream().use { VoiceFileUtils.looksLikeSafetensors(it, part.length()) }
+            if (!valid) throw IOException("To nie wygląda na plik głosu .safetensors.")
+            if (backup.exists()) backup.delete()
+            if (dest.exists()) {
+                if (!dest.renameTo(backup)) throw IOException("Nie można przygotować zastąpienia istniejącego głosu „$name”.")
+                hadBackup = true
+            }
+            if (!part.renameTo(dest)) {
+                if (hadBackup) backup.renameTo(dest)
+                throw IOException("Nie udało się zapisać głosu „$name”.")
+            }
+            try {
+                PhononEngineManager.registerVoiceIfLoaded(modelId, name, dest)
+            } catch (t: Throwable) {
+                dest.delete()
+                if (hadBackup) backup.renameTo(dest)
+                throw t
+            }
+            if (hadBackup && backup.exists()) backup.delete()
+        } finally {
+            if (part.exists()) part.delete()
+            if (hadBackup && !dest.exists() && backup.exists()) {
+                backup.renameTo(dest)
+            } else if (backup.exists() && dest.exists()) {
+                backup.delete()
+            }
+        }
+        name
     }
 
     /**

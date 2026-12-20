@@ -143,6 +143,14 @@ fun PhononApp(
         }
     }
 
+    val importVoiceLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importVoiceFromUri(uri)
+        }
+    }
+
     val exportAudioLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument(AudioFileExporter.EXPORT_MIME_TYPE),
     ) { uri ->
@@ -348,6 +356,7 @@ fun PhononApp(
                                 onParagraphPauseChange = viewModel::updateParagraphPauseMs,
                                 onAutoProsodyEnabledChange = viewModel::updateAutoProsodyEnabled,
                                 onExpressionIntensityChange = viewModel::updateExpressionIntensityPercent,
+                                onImportVoice = { importVoiceLauncher.launch(arrayOf("*/*")) },
                                 onSamplingTemperatureChange = viewModel::updateSamplingTemperaturePercent,
                                 onDynamicTemperatureEnabledChange = viewModel::updateDynamicTemperatureEnabled,
                                 onPolishNormalizationEnabledChange = viewModel::updatePolishNormalizationEnabled,

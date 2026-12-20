@@ -258,7 +258,13 @@ object EmotionTextAnalyzer {
             val isHeading = !endsWithPunctuation
             val isFastFirstChunkParagraph = !isHeading && (pIndex == 0 || previousParagraphWasHeading)
             val startsWithDialogueDash = visibleParagraph.first() in DIALOGUE_DASHES
-            val startsWithDialogueQuote = visibleParagraph.first() in QUOTE_OPENERS
+            // Cudzysłów na początku to dialog tylko wtedy, gdy obejmuje (prawie) cały akapit
+            // albo kończy się interpunkcją wypowiedzi przed komentarzem narratora.
+            // Tytuł w cudzysłowie otwierający zwykłe zdanie narracji ("„Frisco King” to serial...")
+            // oraz nagłówki czyta narrator.
+            val startsWithDialogueQuote = !isHeading &&
+                visibleParagraph.first() in QUOTE_OPENERS &&
+                quoteSpansParagraph(visibleParagraph)
 
             // Pojedynczą linię dialogową zaczynającą się od myślnika traktujemy jako jeden spójny segment.
             val rawSentences = if (isHeading || startsWithDialogueDash) {
@@ -931,6 +937,25 @@ object EmotionTextAnalyzer {
         val startsAsDialogue = trimmed.firstOrNull()?.let { it in "—–-„\"«" } == true
         if (endsWithEllipsis && !startsAsDialogue && trimmed.split(' ').size >= 5) return Emotion.SADNESS
         return Emotion.NEUTRAL
+    }
+
+    /**
+     * Czy cudzysłów otwierający akapit zamyka się dopiero na jego końcu albo kończy wypowiedź
+     * znakiem interpunkcyjnym przed komentarzem narratora ("„Chodź tu!” — rzekł.")?
+     * Używa pierwszego domknięcia powiązanego z otwarciem, żeby kolejny cytat na końcu zdania
+     * narracji ("„Frisco King” to serial o „rodzinie”.") nie zamieniał całego akapitu w dialog.
+     */
+    internal fun quoteSpansParagraph(paragraph: String): Boolean {
+        val text = paragraph.trim()
+        if (text.isEmpty() || text.first() !in QUOTE_OPENERS) return false
+        val closeIdx = text.indices.firstOrNull { i -> i > 0 && text[i] in QUOTE_CLOSERS }
+            ?: return true // niedomknięty cudzysłów (np. dialog wieloakapitowy) traktujemy jak dialog
+        val tail = text.substring(closeIdx + 1).trim()
+        if (tail.isEmpty() || tail.all { it in SENTENCE_ENDINGS || it == ')' || it == ']' }) return true
+        // Cytat z komentarzem narratora: wypowiedź kończy się znakiem interpunkcyjnym ("„Chodź tu!” — rzekł"),
+        // w przeciwieństwie do tytułu ("„Frisco King” — znany schemat" albo "„Frisco King” to serial o „rodzinie”.").
+        val inner = text.substring(1, closeIdx).trimEnd()
+        return inner.lastOrNull()?.let { it in SENTENCE_ENDINGS || it == ',' } == true
     }
 
     private fun classifyByKeywords(lower: String, hasBang: Boolean): Emotion? {

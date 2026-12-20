@@ -88,6 +88,7 @@ fun VoicesSettingsTab(
     onParagraphPauseChange: (Int) -> Unit,
     onAutoProsodyEnabledChange: (Boolean) -> Unit,
     onExpressionIntensityChange: (Int) -> Unit,
+    onImportVoice: () -> Unit,
     onSamplingTemperatureChange: (Int) -> Unit,
     onDynamicTemperatureEnabledChange: (Boolean) -> Unit,
     onPolishNormalizationEnabledChange: (Boolean) -> Unit,
@@ -1052,6 +1053,18 @@ fun VoicesSettingsTab(
                         }
                     }
                 }
+            }
+        }
+
+        // 3b. Import własnego pliku głosu
+        item {
+            OutlinedButton(
+                onClick = onImportVoice,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("import_voice_button"),
+            ) {
+                Text("Importuj własny głos (.safetensors)")
             }
         }
 
