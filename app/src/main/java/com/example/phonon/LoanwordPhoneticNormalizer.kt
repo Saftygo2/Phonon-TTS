@@ -51,7 +51,7 @@ object LoanwordPhoneticNormalizer {
     private val ADJACENT_WEB_TOKEN = setOf("kropka", "ukośnik", "małpa")
     private val STRAY_MARKERS_REGEX = Regex("[\uE000\uE001]")
     private val TOKEN_WITH_OPTIONAL_INFLECTION_REGEX = Regex(
-        """(?<![\p{L}\uE000\uE001-])([A-Za-z]+)(?:['’\-]([a-ząćęłńóśźżA-Z]{1,14}))?(?![\p{L}\uE000\uE001-])""",
+        """(?<![\p{L}\uE000\uE001-])([A-Za-z]+(?:[ąćęłńóśźż][a-ząćęłńóśźż]*)?)(?:['’\-]([a-ząćęłńóśźżA-Z]{1,14}))?(?![\p{L}\uE000\uE001-])""",
     )
     private val PROTECTED_SPAN_REGEX = Regex("""\uE000[^\uE001]*\uE001""")
 
@@ -498,6 +498,9 @@ object LoanwordPhoneticNormalizer {
         "slider" to WordEntry("slajder"),
         "player" to WordEntry("plejer"),
         "speaker" to WordEntry("spiker"),
+        "shader" to WordEntry("szejder"),
+        "shaders" to WordEntry("szejders", allowDirectPolishSuffix = false),
+        "premiere" to WordEntry("primjer", allowDirectPolishSuffix = false),
         "engine" to WordEntry("endżin"),
         "night" to WordEntry("najt", allowDirectPolishSuffix = false),
         "light" to WordEntry("lajt", allowDirectPolishSuffix = false),

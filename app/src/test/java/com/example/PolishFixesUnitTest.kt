@@ -184,4 +184,63 @@ class PolishFixesUnitTest {
         assertEquals(anger, c("TO JEST NIEDOPUSZCZALNE!"))
         assertEquals(anger, c("Czy ty oszalałeś?! WYNOŚ SIĘ"))
     }
+
+    @Test
+    fun decadesUsePluralOrdinalForms() {
+        check(
+            "w latach 70." to "w latach siedemdziesiątych.",
+            "w latach 70. powstał film." to "w latach siedemdziesiątych powstał film.",
+            "Lata 80. to ciekawy czas." to "Lata osiemdziesiąte to ciekawy czas.",
+            "z lat 90." to "z lat dziewięćdziesiątych.",
+            "w latach 70. i 80." to "w latach siedemdziesiątych i osiemdziesiątych.",
+            "w latach 70–80" to "w latach siedemdziesiątych do osiemdziesiątych",
+            "w latach 20. XX wieku" to "w latach dwudziestych dwudziestego wieku",
+            "od lat 80. do 90." to "od lat osiemdziesiątych do dziewięćdziesiątych.",
+            "w latach 1939–1945" to
+                "w latach tysiąc dziewięćset trzydzieści dziewięć do tysiąc dziewięćset czterdzieści pięć",
+        )
+    }
+
+    @Test
+    fun genitiveContextNumeralsAgree() {
+        check(
+            "Analiza 141 gatunków" to "Analiza stu czterdziestu jeden gatunków",
+            "około 50 osobników" to "około pięćdziesięciu osobników",
+            "poniżej 50 osobników" to "poniżej pięćdziesięciu osobników",
+            "powyżej 200 gatunków" to "powyżej dwustu gatunków",
+            "z 23 osobników" to "z dwudziestu trzech osobników",
+            "do ponad 1600 obecnie" to "do ponad tysiąca sześciuset obecnie",
+            "z około 100 osobników do około 400" to "z około stu osobników do około czterystu",
+            "do około 400." to "do około czterystu.",
+            "Analiza 2." to "Analiza dwa.",
+            "Mam ok. 5 minut." to "Mam około pięć minut.",
+        )
+    }
+
+    @Test
+    fun versionNumbersReadWithDotInsteadOfDecimalFraction() {
+        check(
+            "GPT-6.3 Astra" to "gie-pe-te sześć kropka trzy Astra",
+            "iOS 18.2" to "aj-o-es osiemnaście kropka dwa",
+            "Android 15.1" to "Android piętnaście kropka jeden",
+            "Claude 3.5" to "Klod trzy kropka pięć",
+            "Gemini 2.5" to "Dżeminaj dwa kropka pięć",
+            "wersja 2.4." to "wersja dwa kropka cztery.",
+            "ver. 2.04" to "wersja dwa kropka zero cztery",
+            "v2.4" to "wersja dwa kropka cztery",
+            "v1.2.3" to "wersja jeden kropka dwa kropka trzy",
+            "3.5" to "trzy i pięć dziesiątych",
+        )
+    }
+
+    @Test
+    fun shaderAndPremierePronunciationsAvoidPolishCollisions() {
+        check(
+            "Modele, shadery i dźwięki." to "Modele, szejdery i dźwięki.",
+            "Ten shader i shaderów oraz shaderem." to "Ten szejder i szejderów oraz szejderem.",
+            "Adobe Premiere Pro" to "Adobe Primjer Pro",
+            "Ostatnia premiera filmu i premier rządu." to "Ostatnia premiera filmu i premier rządu.",
+            "Po premierze oraz z premierem." to "Po premierze oraz z premierem.",
+        )
+    }
 }

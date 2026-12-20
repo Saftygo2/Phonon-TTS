@@ -135,6 +135,58 @@ internal object PolishContextFixes {
         }
     }
 
+    // --- Dekady: "w latach 70.", "lata 80.", "z lat 90.", "w latach 70. i 80." ---
+    private val DECADE_RANGE_OR_PAIR = Regex(
+        """(?<![\p{L}\d])(?:([Zz]|[Oo]d|[Dd]o|[Ww]|[Pp]o|[Kk]ońca|[Kk]ońcu|[Pp]oczątku|[Pp]oczątek|[Pp]ołowy|[Pp]ołowie|[Pp]rzełomu|[Pp]rzełomie|[Kk]oniec)\s+)?(lata|latach|lat)\s+([2-9]0)(\.)?(?:\s*([–-])\s*|\s+(i|oraz|lub|albo|czy|do)\s+)([2-9]0)(\.)?(?![\d\p{L}]|[.,–-]\d)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val DECADE_SINGLE = Regex(
+        """(?<![\p{L}\d])(?:([Zz]|[Oo]d|[Dd]o|[Ww]|[Pp]o|[Kk]ońca|[Kk]ońcu|[Pp]oczątku|[Pp]oczątek|[Pp]ołowy|[Pp]ołowie|[Pp]rzełomu|[Pp]rzełomie|[Kk]oniec)\s+)?(lata|latach|lat)\s+([2-9]0)(\.)?(?![\d\p{L}]|[.,–-]\d|\s*(?:zł|%|km|kg|m(?!\p{L})|lat|roku|osobnik|gatunk|osób|ludzi|minut|sekund|godzin|procent|stopni|tys|mln|mld|szt))""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val CENTURY_AFTER_DECADE = Regex("""^(?:[IVX]+\s+(?:w\.|wiek\p{L}*)|n\.e\.|p\.n\.e\.)""")
+
+    private fun decadeWord(noun: String, decade: Int): String =
+        if (noun.equals("lata", ignoreCase = true)) {
+            PolishNumberWords.decadeOrdinalNominative(decade)
+        } else {
+            PolishNumberWords.decadeOrdinalOblique(decade)
+        }
+
+    private fun trailingDecadeDot(fullText: String, endExclusive: Int, hadDot: Boolean): String {
+        if (!hadDot) return ""
+        val rest = fullText.substring(endExclusive).trimStart()
+        if (rest.isEmpty()) return "."
+        if (rest.first().isUpperCase() && !CENTURY_AFTER_DECADE.containsMatchIn(rest)) return "."
+        return ""
+    }
+
+    private fun expandDecades(text: String): String {
+        val pairs = DECADE_RANGE_OR_PAIR.replace(text) { m ->
+            val prep = m.groupValues[1]
+            val noun = m.groupValues[2]
+            val d1 = m.groupValues[3].toInt()
+            val rangeSep = m.groupValues[5]
+            val wordConn = m.groupValues[6]
+            val d2 = m.groupValues[7].toInt()
+            val hadEndDot = m.groupValues[8].isNotEmpty()
+            val prefix = if (prep.isEmpty()) noun else "$prep $noun"
+            val connector = if (rangeSep.isNotEmpty()) "do" else wordConn
+            val dot = trailingDecadeDot(text, m.range.last + 1, hadEndDot)
+            "$prefix ${decadeWord(noun, d1)} $connector ${decadeWord(noun, d2)}$dot"
+        }
+        return DECADE_SINGLE.replace(pairs) { m ->
+            val prep = m.groupValues[1]
+            val noun = m.groupValues[2]
+            val d = m.groupValues[3].toInt()
+            val hadDot = m.groupValues[4].isNotEmpty()
+            if (noun.equals("lat", ignoreCase = true) && prep.isEmpty() && !hadDot) return@replace m.value
+            val prefix = if (prep.isEmpty()) noun else "$prep $noun"
+            val dot = trailingDecadeDot(pairs, m.range.last + 1, hadDot)
+            "$prefix ${decadeWord(noun, d)}$dot"
+        }
+    }
+
     // --- Ułamki zwykłe, tylko przed nazwą miary (żeby nie zepsuć adresów "5/7") ---
     private val FRACTION = Regex(
         """(?<![\p{L}\d/.,])([1-9])/([2-9]|10)(?=\s+(?:szklank|łyżk|łyżeczk|kostk|litr|kilogram|kg|l(?!\p{L})|godzin|sekund|minut|roku|porcj|opakowan|puszk|tabletk))""",
@@ -232,8 +284,60 @@ internal object PolishContextFixes {
         res = expandAbbreviations(res)
         res = expandHours(res)
         res = expandYears(res)
+        res = expandDecades(res)
         res = expandFractions(res)
         return agreeMasculinePersonal(agreeGender(res))
+    }
+
+    // --- Dopełniacz samodzielnych liczebników (po MathAndRangeNormalizer, przed standalone) ---
+    private val GENITIVE_PREPS_STANDALONE = setOf(
+        "poniżej", "powyżej", "blisko", "spośród", "wśród", "bez", "podczas",
+        "od", "do", "z", "ze", "około", "oprócz", "prócz", "według", "mimo",
+    )
+    private val GENITIVE_GOVERNING_NOUNS = setOf(
+        "analiza", "analizy", "analizę", "analizie",
+        "badanie", "badania", "badań", "badaniu",
+        "próba", "próby", "próbę", "próbie",
+        "próbka", "próbki", "próbkę", "próbce",
+        "przegląd", "przeglądzie", "porównanie", "porównania", "porównaniu",
+        "ocena", "oceny", "ocenę", "ocenie",
+        "pomiar", "pomiarze", "zestawienie", "zestawienia", "zestawieniu",
+        "liczba", "liczby", "liczbę", "liczbie",
+        "zbiór", "zbioru", "zbiorze", "spis", "spisie", "katalog", "katalogu",
+        "opis", "opisie", "obserwacja", "obserwacji", "obserwację",
+        "utrata", "utraty", "utratę", "utracie", "śmierć", "śmierci",
+        "populacja", "populacji", "populację", "kolonia", "kolonii", "kolonię",
+        "stado", "stada", "stadzie", "grupa", "grupy", "grupę", "grupie",
+        "seria", "serii", "serię",
+    )
+    private val GENITIVE_STANDALONE_CONTEXT = Regex(
+        """(?<![\p{L}\d])(?:((?:z|ze|od|do)\s+(?:około|ponad|prawie|przeszło|blisko|niemal|co\s+najmniej|najwyżej|maksymalnie|minimalnie))|(\p{L}+))\s+(\d{1,6})(?![\p{L}\d]|[.,]\d|\s*[–-]\s*\d)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val OKOLO_SINGLE_TIME_NOUN = Regex("""^\s+(?:minut|sekund|godzin|dni|lat)(?!\p{L})""", RegexOption.IGNORE_CASE)
+    private val NEXT_LOWER_WORD = Regex("""^\s+\p{Ll}+""")
+
+    fun beforeStandaloneNumbers(text: String): String = GENITIVE_STANDALONE_CONTEXT.replace(text) { m ->
+        val compound = m.groupValues[1]
+        val singleWord = m.groupValues[2]
+        val rawNum = m.groupValues[3]
+        val n = rawNum.toLongOrNull() ?: return@replace m.value
+        val after = text.substring(m.range.last + 1)
+
+        if (compound.isNotEmpty()) {
+            return@replace "$compound ${PolishNumberWords.cardinalGenitive(n)}"
+        }
+        val lower = singleWord.lowercase()
+        when {
+            lower == "około" -> {
+                if (n < 10L && OKOLO_SINGLE_TIME_NOUN.containsMatchIn(after)) return@replace m.value
+                "$singleWord ${PolishNumberWords.cardinalGenitive(n)}"
+            }
+            lower in GENITIVE_PREPS_STANDALONE -> "$singleWord ${PolishNumberWords.cardinalGenitive(n)}"
+            lower in GENITIVE_GOVERNING_NOUNS && n >= 2L && NEXT_LOWER_WORD.containsMatchIn(after) ->
+                "$singleWord ${PolishNumberWords.cardinalGenitive(n)}"
+            else -> m.value
+        }
     }
 
     // --- Godziny bez przyimka oraz wyniki i proporcje ---

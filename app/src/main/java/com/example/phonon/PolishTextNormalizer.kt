@@ -51,6 +51,7 @@ object PolishTextNormalizer {
         result = CodeAndDesignationNormalizer.normalize(result)
         result = UnitAndCurrencyNormalizer.normalizeUnitsAndCurrencies(result)
         result = MathAndRangeNormalizer.normalize(result)
+        result = PolishContextFixes.beforeStandaloneNumbers(result)
         result = UnitAndCurrencyNormalizer.normalizeStandaloneNumbers(result)
         result = AbbreviationExpander.normalize(result)
         result = AcronymNormalizer.normalize(result)
@@ -968,6 +969,17 @@ object PolishTextNormalizer {
         private val F1_REGEX = Regex("""(?<![\p{L}\d])F1(?![\p{L}\d])""", RegexOption.IGNORE_CASE)
         private val V8_REGEX = Regex("""(?<![\p{L}\d])V8(?![\p{L}\d])""", RegexOption.IGNORE_CASE)
         private val KSEF_REGEX = Regex("""(?<![\p{L}\d])KSeF(?![\p{L}\d])""", RegexOption.IGNORE_CASE)
+        private val VERSION_AFTER_PRODUCT_REGEX = Regex(
+            """(?<![\p{L}\d])(GPT|Claude|Gemini|Llama|Qwen|Mistral|DeepSeek|Grok|iOS|iPadOS|macOS|watchOS|tvOS|Android|Windows|Linux|Ubuntu|Python|Kotlin|Java|PHP|CUDA|DirectX|OpenGL|Vulkan|HTTP|TLS|USB|Bluetooth|Wi-Fi|HDMI|DisplayPort|API|SDK|wersj[aęi]|wersją|ver\.?)\s*[-–]?\s*(\d+(?:\.\d+)+)(?![\p{L}\d]|\.\d)""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val VERSION_V_PREFIX_REGEX = Regex(
+            """(?<![\p{L}\d])v(?:\.\s*|\s*)(\d+(?:\.\d+)+)(?![\p{L}\d]|\.\d)""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val MULTIDOT_VERSION_REGEX = Regex(
+            """(?<![\p{L}\d.,])(\d+(?:\.\d+){2,})(?![\p{L}\d]|\.\d)""",
+        )
         private val NUMBER_PLUS_REGEX = Regex("""(?<![\p{L}\d.,-])(\d+)\+(?!\d)""")
 
         fun normalize(text: String): String {
@@ -976,12 +988,41 @@ object PolishTextNormalizer {
             res = F1_REGEX.replace(res, "ef jeden")
             res = V8_REGEX.replace(res, "fał osiem")
             res = KSEF_REGEX.replace(res, "ka-sef")
+            res = VERSION_AFTER_PRODUCT_REGEX.replace(res) { match ->
+                val rawPrefix = match.groupValues[1]
+                val prefix = if (rawPrefix.lowercase().startsWith("ver")) {
+                    if (rawPrefix.first().isUpperCase()) "Wersja" else "wersja"
+                } else {
+                    rawPrefix
+                }
+                "$prefix ${formatVersionNumber(match.groupValues[2])}"
+            }
+            res = VERSION_V_PREFIX_REGEX.replace(res) { match ->
+                "wersja ${formatVersionNumber(match.groupValues[1])}"
+            }
+            res = MULTIDOT_VERSION_REGEX.replace(res) { match ->
+                formatVersionNumber(match.groupValues[1])
+            }
             res = NUMBER_PLUS_REGEX.replace(res) { match ->
                 val n = match.groupValues[1].toLongOrNull() ?: return@replace match.value
                 "${PolishNumberWords.cardinalLong(n)} plus"
             }
             return res
         }
+
+        private fun formatVersionNumber(raw: String): String =
+            raw.split('.').joinToString(" kropka ") { part ->
+                val leadingZeros = part.takeWhile { it == '0' }.length
+                when {
+                    leadingZeros == part.length -> List(part.length) { "zero" }.joinToString(" ")
+                    leadingZeros > 0 -> {
+                        val zeros = List(leadingZeros) { "zero" }.joinToString(" ")
+                        val rest = part.drop(leadingZeros).toLongOrNull()
+                        if (rest != null) "$zeros ${PolishNumberWords.cardinalLong(rest)}" else part
+                    }
+                    else -> part.toLongOrNull()?.let { PolishNumberWords.cardinalLong(it) } ?: part
+                }
+            }
     }
 
     // -------------------------------------------------------------------------
@@ -1608,6 +1649,12 @@ internal object PolishNumberWords {
     fun ordinalUpTo999NeuterOrPlural(n: Int): String = ordinalUpTo999(n, GenderCase.NEUT_NOM)
     fun ordinalUpTo999MasculineLocative(n: Int): String = ordinalUpTo999(n, GenderCase.MASC_LOC)
     fun ordinalUpTo999FeminineOblique(n: Int): String = ordinalUpTo999(n, GenderCase.FEM_OBL)
+
+    fun decadeOrdinalNominative(decade: Int): String =
+        if (decade in 20..90 && decade % 10 == 0) "${ORD_TENS_STEMS[decade / 10]}e" else cardinalInt(decade)
+
+    fun decadeOrdinalOblique(decade: Int): String =
+        if (decade in 20..90 && decade % 10 == 0) "${ORD_TENS_STEMS[decade / 10]}ych" else cardinalInt(decade)
 
     fun yearOrdinalNominative(year: Int): String = yearOrdinal(year, GenderCase.MASC_NOM)
     fun yearOrdinalGenitive(year: Int): String = yearOrdinal(year, GenderCase.MASC_GEN)
