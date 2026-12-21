@@ -51,6 +51,15 @@ object EmotionTextAnalyzer {
         """\s+(?=(?:i|oraz|a|ale|lecz|lub|albo|czy|że|bo|gdyż|ponieważ|więc|jednak|kiedy|gdy|który|która|które|którzy|gdzie|zanim)\b)""",
         RegexOption.IGNORE_CASE,
     )
+    private val COMPOUND_CONJ_BEFORE_ZE = setOf(
+        "mimo", "pomimo", "chyba", "dlatego", "jako", "bardziej",
+        "zważywszy", "szczególnie", "zwłaszcza", "tak", "tyle",
+    )
+    private val COMPOUND_CONJ_BEFORE_GDY = setOf("podczas", "nawet")
+    private val COMPOUND_CONJ_COMMA_OPENERS = setOf(
+        "mimo", "pomimo", "chyba", "dlatego", "podczas", "jako",
+    )
+    private const val FAST_FIRST_CHUNK_COMMA_LOOKBACK = 15
     private val SENTENCE_ENDINGS = setOf('.', '!', '?', ':', ';', '…')
     private val DIALOGUE_DASHES = setOf('—', '–', '-')
     private val QUOTE_OPENERS = setOf('„', '"', '«')
@@ -531,29 +540,68 @@ object EmotionTextAnalyzer {
     private fun splitLongFirstChunkAtClause(text: String, minIndex: Int): Pair<String, String>? {
         if (text.length <= minIndex) return null
 
-        var commaSplitPos: Int? = null
-        var idx = minIndex
-        while (idx < text.length) {
-            if (text[idx] == ',') {
-                val tail = text.substring(idx + 1).trim()
-                if (tail.any { it.isLetterOrDigit() }) {
-                    commaSplitPos = idx + 1
-                    break
-                }
+        val commaSplitPos = findClauseCommaSplit(text, minIndex)
+        val conjSplitPos = CONJUNCTION_SPLIT_REGEX.findAll(text, startIndex = minIndex)
+            .map { it.range.first }
+            .firstOrNull { pos ->
+                !isInsideCompoundConjunction(text, pos) &&
+                    text.substring(pos).trim().any { it.isLetterOrDigit() }
             }
-            idx++
-        }
 
-        val conjMatch = CONJUNCTION_SPLIT_REGEX.find(text, startIndex = minIndex)
-        val conjSplitPos = conjMatch?.range?.first?.takeIf { pos ->
-            text.substring(pos).trim().any { it.isLetterOrDigit() }
-        }
-
-        val chosenSplitPos = listOfNotNull(commaSplitPos, conjSplitPos).minOrNull() ?: return null
+        val chosenSplitPos = listOfNotNull(commaSplitPos, conjSplitPos).minOrNull()
+            ?: findClauseCommaSplit(text, (minIndex - FAST_FIRST_CHUNK_COMMA_LOOKBACK).coerceAtLeast(30), maxIndex = minIndex)
+            ?: return null
         val first = text.substring(0, chosenSplitPos).trim()
         val second = text.substring(chosenSplitPos).trim()
         if (first.isEmpty() || second.isEmpty()) return null
         return first to second
+    }
+
+    private fun findClauseCommaSplit(text: String, startIndex: Int, maxIndex: Int = text.length): Int? {
+        var idx = startIndex
+        val limit = minOf(maxIndex, text.length)
+        while (idx < limit) {
+            if (text[idx] == ',') {
+                val tail = text.substring(idx + 1).trim()
+                if (tail.any { it.isLetterOrDigit() } && !isCommaInsideCompoundConjunction(text, idx)) {
+                    return idx + 1
+                }
+            }
+            idx++
+        }
+        return null
+    }
+
+    private fun wordBeforeIndex(text: String, index: Int): String {
+        var end = index
+        while (end > 0 && (text[end - 1].isWhitespace() || text[end - 1] == ',')) end--
+        var start = end
+        while (start > 0 && text[start - 1].isLetter()) start--
+        return text.substring(start, end).lowercase()
+    }
+
+    private fun wordAfterIndex(text: String, index: Int): String {
+        var start = index
+        while (start < text.length && (text[start].isWhitespace() || text[start] == ',')) start++
+        var end = start
+        while (end < text.length && text[end].isLetter()) end++
+        return text.substring(start, end).lowercase()
+    }
+
+    private fun isInsideCompoundConjunction(text: String, splitPos: Int): Boolean {
+        val before = wordBeforeIndex(text, splitPos)
+        val after = wordAfterIndex(text, splitPos)
+        return when (after) {
+            "że", "iż" -> before in COMPOUND_CONJ_BEFORE_ZE
+            "gdy", "kiedy" -> before in COMPOUND_CONJ_BEFORE_GDY
+            else -> false
+        }
+    }
+
+    private fun isCommaInsideCompoundConjunction(text: String, commaIdx: Int): Boolean {
+        val before = wordBeforeIndex(text, commaIdx)
+        val after = wordAfterIndex(text, commaIdx + 1)
+        return before in COMPOUND_CONJ_COMMA_OPENERS && after in setOf("że", "iż", "gdy", "kiedy")
     }
 
     /**

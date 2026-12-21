@@ -113,6 +113,22 @@ object AcronymNormalizer {
         "XXI", "XXII", "XXIII", "XXIV", "XXV", "XXVI", "XXVII", "XXVIII", "XXIX", "XXX",
     )
 
+    // Skrótowce czytane jak zwykłe wyrazy — zapis małą literą zapobiega literowaniu ich przez model TTS.
+    private val SPOKEN_AS_WORD_LOWERCASE = mapOf(
+        "RAM" to "ram",
+        "ROM" to "rom",
+        "LED" to "led",
+        "OLED" to "oled",
+        "PIN" to "pin",
+        "SIM" to "sim",
+        "NATO" to "nato",
+        "ZUS" to "zus",
+        "NIP" to "nip",
+        "PESEL" to "pesel",
+        "PIT" to "pit",
+        "MON" to "mon",
+    )
+
     private val VOWELS = setOf('A', 'E', 'I', 'O', 'U', 'Y')
 
     private val POLISH_LETTER_NAMES = mapOf(
@@ -160,6 +176,7 @@ object AcronymNormalizer {
     }
 
     private fun expandBareOrKeep(token: String): String {
+        SPOKEN_AS_WORD_LOWERCASE[token]?.let { return it }
         if (token in NON_SPELLED_UPPERCASE) return token
         KNOWN_SPELLED_ACRONYMS[token]?.let { return it }
 

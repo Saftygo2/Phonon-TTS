@@ -263,6 +263,7 @@ object LoanwordPhoneticNormalizer {
         "headset" to WordEntry("hedset"),
         "earbuds" to WordEntry("irbats"),
         "wireless" to WordEntry("łajerles"),
+        "everywhere" to WordEntry("ewriłer"),
         "firmware" to WordEntry("firmłer"),
         "software" to WordEntry("softłer"),
         "hardware" to WordEntry("hardłer"),

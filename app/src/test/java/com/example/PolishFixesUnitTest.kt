@@ -331,4 +331,46 @@ class PolishFixesUnitTest {
             "Badanie 12 pacjentów trwało rok." to "Badanie dwunastu pacjentów trwało rok.",
         )
     }
+
+    @Test
+    fun compoundConjunctionsAreNotSplitInFastFirstChunk() {
+        val text = "Piotr Parzyszek odchodzi z KuPS\n\nKuPS rozwiązało kontrakt z Piotrem Parzyszkiem, mimo że umowa miała obowiązywać do czerwca 2027 roku."
+        val segments = EmotionTextAnalyzer.analyze(text, batchNeutralSentences = false)
+        assertTrue(segments.size >= 2)
+        assertFalse(
+            "Nie wolno rozdzielać 'mimo' i 'że': ${segments.map { it.text }}",
+            segments.any { it.text.trimEnd().endsWith("mimo") || it.text.trimStart().startsWith("że ") },
+        )
+
+        val withComma = "Piotr Parzyszek odchodzi z KuPS\n\nKuPS rozwiązało kontrakt z Piotrem Parzyszkiem, mimo, że umowa miała obowiązywać do czerwca 2027 roku."
+        val commaSegments = EmotionTextAnalyzer.analyze(withComma, batchNeutralSentences = false)
+        assertFalse(
+            "Nie wolno rozdzielać 'mimo,' i 'że': ${commaSegments.map { it.text }}",
+            commaSegments.any { it.text.trimEnd().endsWith("mimo,") || it.text.trimStart().startsWith("że ") },
+        )
+    }
+
+    @Test
+    fun inquitDashUsesLightCommaPauseInsteadOfEllipsis() {
+        assertEquals("O, to ciekawe, stwierdziła.", PolishTextNormalizer.normalize("— O, to ciekawe — stwierdziła."))
+        assertEquals("Serio, potwierdziłem.", PolishTextNormalizer.normalize("— Serio — potwierdziłem."))
+        assertEquals("O, to ciekawe, stwierdziła.", PolishTextNormalizer.normalize("„O, to ciekawe” — stwierdziła."))
+        // Zwykły myślnik wtrącenia w narracji pozostaje bez zmian
+        assertEquals("To było niezwykłe... wręcz niemożliwe.", PolishTextNormalizer.normalize("To było niezwykłe — wręcz niemożliwe."))
+    }
+
+    @Test
+    fun techUnitsAcronymsAndHyphenatedCompounds() {
+        check(
+            "24 TB" to "dwadzieścia cztery terabajty",
+            "512 KB" to "pięćset dwanaście kilobajtów",
+            "2 PB" to "dwa petabajty",
+            "768 GB RAM" to "siedemset sześćdziesiąt osiem gigabajtów ram",
+            "ekran OLED i dioda LED" to "ekran oled i dioda led",
+            "Cloudflare Everywhere" to "Cloudflare Ewriłer",
+        )
+        val core = PolishTextNormalizer.normalize("serwer z 192-rdzeniowym procesorem")
+        assertFalse("Nie wolno odmieniać 192 w złożeniu przymiotnikowym: $core", core.contains("stu dziewięćdziesięciu dwóch"))
+        assertTrue(core.contains("sto dziewięćdziesiąt dwa"))
+    }
 }

@@ -1048,7 +1048,7 @@ object PolishTextNormalizer {
         private val PERCENT_REGEX = Regex("""(?<![\p{L}\d–-])(-?\d+(?:[.,]\d+)?)\s*%""")
         private val CELSIUS_REGEX = Regex("""(?<![\p{L}\d–-])(-?\d+(?:[.,]\d+)?)\s*(?:°\s*C|℃)(?!\p{L})""", RegexOption.IGNORE_CASE)
         private val UNIT_REGEX = Regex(
-            """(?<![\p{L}\d–-])(-?\d+(?:[.,]\d+)?)\s*(km/h|km|cm|mm|kg|mg|GB|MB|ms|m)(?!\p{L})""",
+            """(?<![\p{L}\d–-])(-?\d+(?:[.,]\d+)?)\s*(km/h|km|cm|mm|kg|mg|TB|PB|GB|MB|KB|ms|m)(?!\p{L})""",
         )
         private val STANDALONE_NUMBER_REGEX = Regex("""(?<![\p{L}\d])-?\d+(?:[.,]\d+)?(?![\p{L}\d])""")
 
@@ -1195,8 +1195,11 @@ object PolishTextNormalizer {
                 "mm" -> if (isDecimal) "milimetra" else pluralize(n, "milimetr", "milimetry", "milimetrów")
                 "kg" -> if (isDecimal) "kilograma" else pluralize(n, "kilogram", "kilogramy", "kilogramów")
                 "mg" -> if (isDecimal) "miligrama" else pluralize(n, "miligram", "miligramy", "miligramów")
+                "TB" -> if (isDecimal) "terabajta" else pluralize(n, "terabajt", "terabajty", "terabajtów")
+                "PB" -> if (isDecimal) "petabajta" else pluralize(n, "petabajt", "petabajty", "petabajtów")
                 "GB" -> if (isDecimal) "gigabajta" else pluralize(n, "gigabajt", "gigabajty", "gigabajtów")
                 "MB" -> if (isDecimal) "megabajta" else pluralize(n, "megabajt", "megabajty", "megabajtów")
+                "KB" -> if (isDecimal) "kilobajta" else pluralize(n, "kilobajt", "kilobajty", "kilobajtów")
                 "ms" -> if (isDecimal) "milisekundy" else pluralize(n, "milisekunda", "milisekundy", "milisekund")
                 else -> unit
             }
@@ -1251,7 +1254,7 @@ object PolishTextNormalizer {
     // -------------------------------------------------------------------------
     object MathAndRangeNormalizer {
         private val RANGE_REGEX = Regex(
-            """(?<![\p{L}\d.,-])(?:(w\s+latach|lata|latach|od)\s+)?(0|[1-9]\d*)\s*[–-]\s*(0|[1-9]\d*)(?:\s*(km/h|km|cm|mm|kg|mg|GB|MB|ms|m|zł|gr|%|°\s*C|℃))?(?![.,]\d|\p{L}|\d|\s*[–-]\s*\d)""",
+            """(?<![\p{L}\d.,-])(?:(w\s+latach|lata|latach|od)\s+)?(0|[1-9]\d*)\s*[–-]\s*(0|[1-9]\d*)(?:\s*(km/h|km|cm|mm|kg|mg|TB|PB|GB|MB|KB|ms|m|zł|gr|%|°\s*C|℃))?(?![.,]\d|\p{L}|\d|\s*[–-]\s*\d)""",
             RegexOption.IGNORE_CASE,
         )
         private val DECIMAL_SCALED_REGEX = Regex(
@@ -1343,8 +1346,11 @@ object PolishTextNormalizer {
             "mm" -> "milimetrów"
             "kg" -> "kilogramów"
             "mg" -> "miligramów"
+            "tb" -> "terabajtów"
+            "pb" -> "petabajtów"
             "gb" -> "gigabajtów"
             "mb" -> "megabajtów"
+            "kb" -> "kilobajtów"
             "ms" -> "milisekund"
             "m" -> "metrów"
             "zł" -> "złotych"
@@ -1432,11 +1438,18 @@ object PolishTextNormalizer {
     object DashAndPauseNormalizer {
         private val LEADING_DIALOGUE_DASH_REGEX = Regex("""^\s*[—–-]\s*""")
         private val SENTENCE_END_INQUIT_DASH_REGEX = Regex("""([!?.…])[”"»]?\s+[—–-]\s+""")
+        private val INQUIT_QUOTE_DASH_REGEX = Regex("""([”"»])\s+[—–-]\s+(?=\p{Ll})""")
+        private val INQUIT_VERB_DASH_REGEX = Regex(
+            """(\p{L})\s+[—–-]\s+(?=(?:powiedz|rzek|spyta|zapyta|odpowiedz|odpar|stwierdz|uciesz|potwierdz|szepn|wyszepta|krzykn|warkn|sykn|mrukn|westchn|roześmia|zaśmia|uśmiechn|doda|przerwa|kontynuowa|oznajmi|wyjaśni|tłumaczy|zapewni|rzuci|zawoła|poprosi|zaproponowa|wtrąci|przyzna|pomyśla|pomyśli|zawaha|zauważy|odrzek|wycedzi|jękn)\p{L}*)""",
+            RegexOption.IGNORE_CASE,
+        )
         private val INLINE_SPACED_DASH_REGEX = Regex("""\s+[—–-]\s+""")
 
         fun normalize(text: String): String {
             var res = LEADING_DIALOGUE_DASH_REGEX.replace(text, "")
             res = SENTENCE_END_INQUIT_DASH_REGEX.replace(res, "$1 ")
+            res = INQUIT_QUOTE_DASH_REGEX.replace(res, "$1, ")
+            res = INQUIT_VERB_DASH_REGEX.replace(res, "$1, ")
             res = INLINE_SPACED_DASH_REGEX.replace(res, "... ")
             return res
         }

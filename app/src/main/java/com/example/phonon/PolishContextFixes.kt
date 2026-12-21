@@ -311,7 +311,7 @@ internal object PolishContextFixes {
         "seria", "serii", "serię",
     )
     private val GENITIVE_STANDALONE_CONTEXT = Regex(
-        """(?<![\p{L}\d])(?:((?:z|ze|od|do)\s+(?:około|ponad|prawie|przeszło|blisko|niemal|co\s+najmniej|najwyżej|maksymalnie|minimalnie))|(\p{L}+))\s+(\d{1,6})(?![\p{L}\d]|[.,]\d|\s*[–-]\s*\d)""",
+        """(?<![\p{L}\d])(?:((?:z|ze|od|do)\s+(?:około|ponad|prawie|przeszło|blisko|niemal|co\s+najmniej|najwyżej|maksymalnie|minimalnie))|(\p{L}+))\s+(\d{1,6})(?![\p{L}\d]|[.,]\d|-\p{L}|\s*[–-]\s*\d)""",
         RegexOption.IGNORE_CASE,
     )
     private val OKOLO_SINGLE_TIME_NOUN = Regex("""^\s+(?:minut|sekund|godzin|dni|lat)(?!\p{L})""", RegexOption.IGNORE_CASE)
