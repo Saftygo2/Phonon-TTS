@@ -371,6 +371,25 @@ class PolishFixesUnitTest {
         )
         val core = PolishTextNormalizer.normalize("serwer z 192-rdzeniowym procesorem")
         assertFalse("Nie wolno odmieniać 192 w złożeniu przymiotnikowym: $core", core.contains("stu dziewięćdziesięciu dwóch"))
-        assertTrue(core.contains("sto dziewięćdziesiąt dwa"))
+        assertTrue(core.contains("stodziewięćdziesięciodwurdzeniowym"))
+    }
+
+    @Test
+    fun genitiveUnitsAndNumberAdjectiveCompounds() {
+        check(
+            "Dysk do 2 TB miejsca." to "Dysk do dwóch terabajtów miejsca.",
+            "Z 24 TB danych." to "Z dwudziestu czterech terabajtów danych.",
+            "Poniżej 50 GB." to "Poniżej pięćdziesięciu gigabajtów.",
+            "Bez 1 GB." to "Bez jednego gigabajta.",
+            "Opóźnienie poniżej 1 ms." to "Opóźnienie poniżej jednej milisekundy.",
+            "Pamięć od 2 do 4 TB." to "Pamięć od dwóch do czterech terabajtów.",
+            "Mamy 24 TB danych." to "Mamy dwadzieścia cztery terabajty danych.",
+            "Procesor z 192-rdzeniowym układem." to "Procesor ze stodziewięćdziesięciodwurdzeniowym układem.",
+            "Spacer z 7-letnim synem." to "Spacer z siedmioletnim synem.",
+            "Film z 60-letnim aktorem." to "Film z sześćdziesięcioletnim aktorem.",
+            "To 12-letni chłopiec i 3-letnie dziecko." to "To dwunastoletni chłopiec i trzyletnie dziecko.",
+            "Stuletni dąb i 100-letni dąb." to "Stuletni dąb i stuletni dąb.",
+            "Jest 64-rdzeniowy." to "Jest sześćdziesięcioczterordzeniowy.",
+        )
     }
 }

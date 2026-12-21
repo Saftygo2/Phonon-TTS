@@ -1050,6 +1050,11 @@ object PolishTextNormalizer {
         private val UNIT_REGEX = Regex(
             """(?<![\p{L}\d–-])(-?\d+(?:[.,]\d+)?)\s*(km/h|km|cm|mm|kg|mg|TB|PB|GB|MB|KB|ms|m)(?!\p{L})""",
         )
+        // Przyimki rządzące dopełniaczem tuż przed liczbą z jednostką: "do 2 TB", "z 24 TB", "poniżej 50 GB".
+        private val GENITIVE_PREPOSITION_BEFORE = Regex(
+            """(?<![\p{L}\d])(?:do|od|z|ze|bez|poniżej|powyżej|wobec|spośród|wśród|według|oprócz|obok)\s+(?:(?:około|prawie|niemal|blisko|przeszło|co\s+najmniej|najwyżej|maksymalnie|minimalnie)\s+)?$""",
+            RegexOption.IGNORE_CASE,
+        )
         private val STANDALONE_NUMBER_REGEX = Regex("""(?<![\p{L}\d])-?\d+(?:[.,]\d+)?(?![\p{L}\d])""")
 
         fun normalize(text: String): String {
@@ -1139,7 +1144,8 @@ object PolishTextNormalizer {
             res = UNIT_REGEX.replace(res) { match ->
                 val rawNum = match.groupValues[1]
                 val unit = match.groupValues[2]
-                formatNumberWithUnit(rawNum, unit)
+                val genitive = GENITIVE_PREPOSITION_BEFORE.containsMatchIn(res.substring(0, match.range.first))
+                formatNumberWithUnit(rawNum, unit, genitive)
             }
             return res
         }
@@ -1182,25 +1188,34 @@ object PolishTextNormalizer {
             return "${formatNumberOrDecimal(rawNum)} grosza"
         }
 
-        private fun formatNumberWithUnit(rawNum: String, unit: String): String {
+        private fun formatNumberWithUnit(rawNum: String, unit: String, genitive: Boolean = false): String {
             val isDecimal = '.' in rawNum || ',' in rawNum
             val n = if (!isDecimal) rawNum.toLongOrNull() ?: 0L else 0L
-            val numWord = formatNumberOrDecimal(rawNum)
+            val useGenitive = genitive && !isDecimal && !rawNum.startsWith("-")
+            // Dopełniacz liczby pojedynczej ("jednego gigabajta", "jednej milisekundy") = forma jak przy ułamku; l.mn. = ostatnia forma.
+            val isDecimalOrGenSg = isDecimal || (useGenitive && n == 1L)
+            val numWord = when {
+                useGenitive && n == 1L && unit == "ms" -> "jednej"
+                useGenitive -> PolishNumberWords.cardinalGenitive(n)
+                else -> formatNumberOrDecimal(rawNum)
+            }
+            fun pluralize(n: Long, singular: String, paucal: String, genitivePlural: String): String =
+                if (useGenitive && n != 1L) genitivePlural else pluralize0(n, singular, paucal, genitivePlural)
 
             val unitWord = when (unit) {
-                "km/h" -> if (isDecimal) "kilometra na godzinę" else pluralize(n, "kilometr na godzinę", "kilometry na godzinę", "kilometrów na godzinę")
-                "km" -> if (isDecimal) "kilometra" else pluralize(n, "kilometr", "kilometry", "kilometrów")
-                "m" -> if (isDecimal) "metra" else pluralize(n, "metr", "metry", "metrów")
-                "cm" -> if (isDecimal) "centymetra" else pluralize(n, "centymetr", "centymetry", "centymetrów")
-                "mm" -> if (isDecimal) "milimetra" else pluralize(n, "milimetr", "milimetry", "milimetrów")
-                "kg" -> if (isDecimal) "kilograma" else pluralize(n, "kilogram", "kilogramy", "kilogramów")
-                "mg" -> if (isDecimal) "miligrama" else pluralize(n, "miligram", "miligramy", "miligramów")
-                "TB" -> if (isDecimal) "terabajta" else pluralize(n, "terabajt", "terabajty", "terabajtów")
-                "PB" -> if (isDecimal) "petabajta" else pluralize(n, "petabajt", "petabajty", "petabajtów")
-                "GB" -> if (isDecimal) "gigabajta" else pluralize(n, "gigabajt", "gigabajty", "gigabajtów")
-                "MB" -> if (isDecimal) "megabajta" else pluralize(n, "megabajt", "megabajty", "megabajtów")
-                "KB" -> if (isDecimal) "kilobajta" else pluralize(n, "kilobajt", "kilobajty", "kilobajtów")
-                "ms" -> if (isDecimal) "milisekundy" else pluralize(n, "milisekunda", "milisekundy", "milisekund")
+                "km/h" -> if (isDecimalOrGenSg) "kilometra na godzinę" else pluralize(n, "kilometr na godzinę", "kilometry na godzinę", "kilometrów na godzinę")
+                "km" -> if (isDecimalOrGenSg) "kilometra" else pluralize(n, "kilometr", "kilometry", "kilometrów")
+                "m" -> if (isDecimalOrGenSg) "metra" else pluralize(n, "metr", "metry", "metrów")
+                "cm" -> if (isDecimalOrGenSg) "centymetra" else pluralize(n, "centymetr", "centymetry", "centymetrów")
+                "mm" -> if (isDecimalOrGenSg) "milimetra" else pluralize(n, "milimetr", "milimetry", "milimetrów")
+                "kg" -> if (isDecimalOrGenSg) "kilograma" else pluralize(n, "kilogram", "kilogramy", "kilogramów")
+                "mg" -> if (isDecimalOrGenSg) "miligrama" else pluralize(n, "miligram", "miligramy", "miligramów")
+                "TB" -> if (isDecimalOrGenSg) "terabajta" else pluralize(n, "terabajt", "terabajty", "terabajtów")
+                "PB" -> if (isDecimalOrGenSg) "petabajta" else pluralize(n, "petabajt", "petabajty", "petabajtów")
+                "GB" -> if (isDecimalOrGenSg) "gigabajta" else pluralize(n, "gigabajt", "gigabajty", "gigabajtów")
+                "MB" -> if (isDecimalOrGenSg) "megabajta" else pluralize(n, "megabajt", "megabajty", "megabajtów")
+                "KB" -> if (isDecimalOrGenSg) "kilobajta" else pluralize(n, "kilobajt", "kilobajty", "kilobajtów")
+                "ms" -> if (isDecimalOrGenSg) "milisekundy" else pluralize(n, "milisekunda", "milisekundy", "milisekund")
                 else -> unit
             }
             return "$numWord $unitWord"
@@ -1236,7 +1251,10 @@ object PolishTextNormalizer {
             return if (negative) "minus $body" else body
         }
 
-        private fun pluralize(n: Long, singular: String, paucal: String, genitivePlural: String): String {
+        private fun pluralize(n: Long, singular: String, paucal: String, genitivePlural: String): String =
+            pluralize0(n, singular, paucal, genitivePlural)
+
+        private fun pluralize0(n: Long, singular: String, paucal: String, genitivePlural: String): String {
             val absN = kotlin.math.abs(n)
             if (absN == 1L) return singular
             val mod10 = absN % 10L

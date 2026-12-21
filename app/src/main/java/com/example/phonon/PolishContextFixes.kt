@@ -338,7 +338,57 @@ internal object PolishContextFixes {
         """(?<![\p{L}\d])([Pp]o|[Ww]e?|[Nn]a|[Pp]rzy|[Oo])\s+(\d{1,6})\s+(\p{L}+(?:ach|ech))(?![\p{L}\d])""",
     )
 
-    fun beforeStandaloneNumbers(text: String): String =
+    // Złożenia liczba+przymiotnik: "192-rdzeniowy" -> "stodziewięćdziesięciodwurdzeniowy", "12-letni" -> "dwunastoletni".
+    private val NUMBER_ADJECTIVE_COMPOUND = Regex(
+        """(?<![\p{L}\d.,-])(?:([Zz])\s+)?(?<![\p{L}\d.,-])(\d{1,3})-((?:letni|miesięczn|tygodniow|dniow|godzinn|minutow|sekundow|rdzeniow|wątkow|procentow|kilometrow|metrow|centymetrow|litrow|osobow|stronicow|calow|pikselow|megapikselow|bitow|kanałow|strunow|drzwiow|miejscow|pokojow|piętrow|poziomow|etapow|punktow|gwiazdkow|latk)\p{L}*)(?![\p{L}\d])""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val COMBINING_UNITS = listOf("", "jedno", "dwu", "trzy", "cztero", "pięcio", "sześcio", "siedmio", "ośmio", "dziewięcio")
+    private val COMBINING_TEENS = listOf(
+        "dziesięcio", "jedenasto", "dwunasto", "trzynasto", "czternasto", "piętnasto", "szesnasto",
+        "siedemnasto", "osiemnasto", "dziewiętnasto",
+    )
+    private val COMBINING_TENS = listOf(
+        "", "", "dwudziesto", "trzydziesto", "czterdziesto", "pięćdziesięcio", "sześćdziesięcio",
+        "siedemdziesięcio", "osiemdziesięcio", "dziewięćdziesięcio",
+    )
+    private val COMBINING_HUNDREDS = listOf(
+        "", "sto", "dwustu", "trzystu", "czterystu", "pięćset", "sześćset", "siedemset", "osiemset", "dziewięćset",
+    )
+
+    internal fun combiningForm(n: Int): String? {
+        if (n !in 0..999) return null
+        if (n == 0) return "zero"
+        val h = n / 100
+        val rem = n % 100
+        val tail = when {
+            rem == 0 -> ""
+            rem < 10 -> COMBINING_UNITS[rem]
+            rem < 20 -> COMBINING_TEENS[rem - 10]
+            else -> COMBINING_TENS[rem / 10] + COMBINING_UNITS[rem % 10]
+        }
+        // "stuletni", ale "stodwudziestoletni"
+        val hundreds = if (h == 1 && tail.isEmpty()) "stu" else COMBINING_HUNDREDS[h]
+        return hundreds + tail
+    }
+
+    private fun numberAdjectiveCompounds(text: String): String =
+        NUMBER_ADJECTIVE_COMPOUND.replace(text) { m ->
+            val form = combiningForm(m.groupValues[2].toInt()) ?: return@replace m.value
+            // "z stodziewięćdziesięcio..." / "z stuletnim" jest trudne do wymówienia: "ze st...".
+            // Nie rozszerzamy na "siedmio-", "sześcio-" czy "szesnasto-".
+            val prefix = when {
+                m.groupValues[1].isEmpty() -> ""
+                form.startsWith("st") -> "${m.groupValues[1]}e "
+                else -> "${m.groupValues[1]} "
+            }
+            // "1-letni" -> "jednoletni"; "10-letni" -> "dziesięcioletni"; 100 -> "stuletni"
+            prefix + form + m.groupValues[3]
+        }
+
+    fun beforeStandaloneNumbers(text: String): String = beforeStandaloneNumbersCore(numberAdjectiveCompounds(text))
+
+    private fun beforeStandaloneNumbersCore(text: String): String =
         genitiveStandalone(
             LOCATIVE_PLURAL_CONTEXT.replace(text) { m ->
                 val n = m.groupValues[2].toLongOrNull()
