@@ -39,6 +39,7 @@ object SamplingTemperature {
         expressionIntensityPercent: Int,
         emotion: Emotion,
         isDialogue: Boolean,
+        hasExclamation: Boolean = false,
     ): Float {
         val base = percentToFloat(baseTemperaturePercent)
         if (!dynamicEnabled || !autoProsodyEnabled) return base
@@ -53,7 +54,12 @@ object SamplingTemperature {
             Emotion.NEUTRAL -> 0.00f
         }
         val dialogueDelta = if (isDialogue) 0.10f else 0.00f
-        val raw = base + (emotionDelta + dialogueDelta) * intensity
+        val exclamationDelta = if (hasExclamation && emotion == Emotion.NEUTRAL) {
+            if (isDialogue) 0.15f else 0.05f
+        } else {
+            0.00f
+        }
+        val raw = base + (emotionDelta + dialogueDelta + exclamationDelta) * intensity
         return raw.coerceIn(0.0f, MAX_PERCENT / 100f)
     }
 }

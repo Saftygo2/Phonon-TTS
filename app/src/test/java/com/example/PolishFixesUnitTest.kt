@@ -392,4 +392,62 @@ class PolishFixesUnitTest {
             "Jest 64-rdzeniowy." to "Jest sześćdziesięcioczterordzeniowy.",
         )
     }
+
+    @Test
+    fun inflectedAndChainedVersionsReadWithDot() {
+        check(
+            "Linux 7.4 jest dostępny." to "Linuks siedem kropka cztery jest dostępny.",
+            "Wraz z publikacją 7.4 rozpoczęło się." to "Wraz z publikacją siedem kropka cztery rozpoczęło się.",
+            "Zmiany trafią do Linuksa 7.5." to "Zmiany trafią do Linuksa siedem kropka pięć.",
+            "Wsparcie dla jąder 5.10 i 5.15." to "Wsparcie dla jąder pięć kropka dziesięć i pięć kropka piętnaście.",
+            "Wsparcie dla jąder 5.10, 5.15 oraz 6.1." to "Wsparcie dla jąder pięć kropka dziesięć, pięć kropka piętnaście oraz sześć kropka jeden.",
+            "W wydaniu 1.5 poprawiono błędy." to "W wydaniu jeden kropka pięć poprawiono błędy.",
+            "Aktualizacja Androida 15.1 i Windowsa 11.2." to "Aktualizacja Androida piętnaście kropka jeden i Łindołsa jedenaście kropka dwa.",
+            // Konteksty ilościowe/skalowane po "publikacją" / "wydaniu" pozostają ułamkami dziesiętnymi
+            "Z publikacją 2.5 mln dokumentów." to "Z publikacją dwa i pięć dziesiątych miliona dokumentów.",
+            "W wydaniu 1.5 km dalej." to "W wydaniu jeden przecinek pięć kilometra dalej.",
+            "Wartość 5.10 bez kontekstu." to "Wartość pięć i dziesięć setnych bez kontekstu.",
+        )
+    }
+
+    @Test
+    fun exclamatoryDialogueGetsExpressiveLiftWithoutBreakingCalmTagsOrNarration() {
+        val diag = EmotionTextAnalyzer.analyze("— Uważaj na te schody!").single()
+        assertTrue(diag.isDialogue)
+        assertEquals(com.example.phonon.Emotion.NEUTRAL, diag.prosody.emotion)
+        assertEquals(EmotionTextAnalyzer.EXCLAMATION_DIALOGUE_SPEED, diag.prosody.speed, 0.001f)
+        assertEquals(EmotionTextAnalyzer.EXCLAMATION_DIALOGUE_VOLUME, diag.prosody.volume, 0.001f)
+
+        val calmTagged = EmotionTextAnalyzer.analyze("[spokojnie] — Uważaj na te schody!").single()
+        assertEquals(1.00f, calmTagged.prosody.speed, 0.001f)
+        assertEquals(1.00f, calmTagged.prosody.volume, 0.001f)
+
+        val narration = EmotionTextAnalyzer.analyze("Dzisiaj mamy ładną pogodę!").single()
+        assertFalse(narration.isDialogue)
+        assertEquals(1.00f, narration.prosody.speed, 0.001f)
+        assertEquals(1.00f, narration.prosody.volume, 0.001f)
+
+        val temp = com.example.phonon.SamplingTemperature
+        assertEquals(
+            0.55f,
+            temp.resolve(30, dynamicEnabled = true, autoProsodyEnabled = true, 100, com.example.phonon.Emotion.NEUTRAL, isDialogue = true, hasExclamation = true),
+            0.001f,
+        )
+        assertEquals(
+            0.35f,
+            temp.resolve(30, dynamicEnabled = true, autoProsodyEnabled = true, 100, com.example.phonon.Emotion.NEUTRAL, isDialogue = false, hasExclamation = true),
+            0.001f,
+        )
+        // Dla jawnych emocji (ANGER/JOY/WHISPER) nie dublujemy delty wykrzyknika
+        assertEquals(
+            0.60f,
+            temp.resolve(30, dynamicEnabled = true, autoProsodyEnabled = true, 100, com.example.phonon.Emotion.ANGER, isDialogue = true, hasExclamation = true),
+            0.001f,
+        )
+        assertEquals(
+            0.35f,
+            temp.resolve(30, dynamicEnabled = true, autoProsodyEnabled = true, 100, com.example.phonon.Emotion.WHISPER, isDialogue = true, hasExclamation = true),
+            0.001f,
+        )
+    }
 }

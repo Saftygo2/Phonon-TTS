@@ -42,6 +42,8 @@ object EmotionTextAnalyzer {
     const val ACTION_SENTENCE_MAX_LENGTH = 35
     const val ACTION_SCENE_SPEED = 1.00f
     const val ACTION_SCENE_PAUSE_MS = 100
+    const val EXCLAMATION_DIALOGUE_SPEED = 1.03f
+    const val EXCLAMATION_DIALOGUE_VOLUME = 1.08f
     const val LONG_NARRATION_THRESHOLD = 150
     const val LONG_NARRATION_SPEED = 1.00f
 
@@ -179,9 +181,9 @@ object EmotionTextAnalyzer {
         )
         Emotion.JOY -> ProsodyProfile(
             emotion = Emotion.JOY,
-            speed = 1.00f,
+            speed = 1.03f,
             pitch = 1.00f,
-            volume = 1.05f,
+            volume = 1.08f,
             pauseAfterMs = 0,
         )
         Emotion.QUESTION -> ProsodyProfile(
@@ -322,18 +324,26 @@ object EmotionTextAnalyzer {
                 }
 
                 val base = baseProfileFor(emotion)
-                val targetSpeedBase = if (!isDialogue &&
-                    !(isHeading && isLastSentenceInParagraph) &&
+                val isUnmarkedExclamatoryDialogue = extracted.explicitEmotion == null &&
                     emotion == Emotion.NEUTRAL &&
-                    spoken.length > LONG_NARRATION_THRESHOLD
-                ) {
-                    LONG_NARRATION_SPEED
+                    isDialogue &&
+                    '!' in spoken
+                val targetSpeedBase = when {
+                    isUnmarkedExclamatoryDialogue -> EXCLAMATION_DIALOGUE_SPEED
+                    !isDialogue &&
+                        !(isHeading && isLastSentenceInParagraph) &&
+                        emotion == Emotion.NEUTRAL &&
+                        spoken.length > LONG_NARRATION_THRESHOLD -> LONG_NARRATION_SPEED
+                    else -> base.speed
+                }
+                val targetVolumeBase = if (isUnmarkedExclamatoryDialogue) {
+                    EXCLAMATION_DIALOGUE_VOLUME
                 } else {
-                    base.speed
+                    base.volume
                 }
                 val scaledSpeed = (1.0f + (targetSpeedBase - 1.0f) * intensity).coerceIn(0.90f, 1.08f)
                 val scaledPitch = 1.00f
-                val scaledVolume = (1.0f + (base.volume - 1.0f) * intensity).coerceIn(0.70f, 1.12f)
+                val scaledVolume = (1.0f + (targetVolumeBase - 1.0f) * intensity).coerceIn(0.70f, 1.12f)
 
                 val finalSpeed = (scaledSpeed * extracted.ssmlRateMultiplier).coerceIn(0.60f, 1.60f)
                 val finalPitch = (scaledPitch * extracted.ssmlPitchMultiplier).coerceIn(0.75f, 1.35f)

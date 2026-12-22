@@ -969,8 +969,19 @@ object PolishTextNormalizer {
         private val F1_REGEX = Regex("""(?<![\p{L}\d])F1(?![\p{L}\d])""", RegexOption.IGNORE_CASE)
         private val V8_REGEX = Regex("""(?<![\p{L}\d])V8(?![\p{L}\d])""", RegexOption.IGNORE_CASE)
         private val KSEF_REGEX = Regex("""(?<![\p{L}\d])KSeF(?![\p{L}\d])""", RegexOption.IGNORE_CASE)
+        private const val VERSION_STRICT_PREFIX_PATTERN =
+            """GPT|Claude|Gemini|Llama|Qwen|Mistral|DeepSeek|Grok|iOS|iPadOS|macOS|watchOS|tvOS|Android(?:a|owi|em|zie)?|Windows(?:a|owi|em|ie)?|Linux|Linuks(?:a|owi|em|ie)|Ubuntu|Python(?:a|owi|em|ie)?|Kotlin|Java|PHP|CUDA|DirectX|OpenGL|Vulkan|HTTP|TLS|USB|Bluetooth|Wi-Fi|HDMI|DisplayPort|API|SDK|Kernel(?:a|u|em)?|jądr(?:o|a|u|em|ze|ach|ami|om)|jąder|wersj(?:a|e|ę|i|ą|ach|ami|om)|ver\.?"""
+        private const val VERSION_RELEASE_NOUN_PATTERN =
+            """wydani(?:e|a|u|em|ach|ami|om)|publikacj(?:a|e|ę|i|ą|ach|ami|om)|gałęzią?|gałąź"""
+        private const val VERSION_CHAIN_PATTERN =
+            """\d+(?:\.\d+)+(?:\s*(?:,|oraz|i|lub|albo)\s*\d+(?:\.\d+)+)*"""
+        private val VERSION_TOKEN_REGEX = Regex("""\d+(?:\.\d+)+""")
         private val VERSION_AFTER_PRODUCT_REGEX = Regex(
-            """(?<![\p{L}\d])(GPT|Claude|Gemini|Llama|Qwen|Mistral|DeepSeek|Grok|iOS|iPadOS|macOS|watchOS|tvOS|Android|Windows|Linux|Ubuntu|Python|Kotlin|Java|PHP|CUDA|DirectX|OpenGL|Vulkan|HTTP|TLS|USB|Bluetooth|Wi-Fi|HDMI|DisplayPort|API|SDK|wersj[aęi]|wersją|ver\.?)\s*[-–]?\s*(\d+(?:\.\d+)+)(?![\p{L}\d]|\.\d)""",
+            """(?<![\p{L}\d])($VERSION_STRICT_PREFIX_PATTERN)\s*[-–]?\s*($VERSION_CHAIN_PATTERN)(?![\p{L}\d]|\.\d)""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val VERSION_AFTER_RELEASE_NOUN_REGEX = Regex(
+            """(?<![\p{L}\d])($VERSION_RELEASE_NOUN_PATTERN)\s+($VERSION_CHAIN_PATTERN)(?![\p{L}\d]|\.\d)(?!\s*(?:tys\.?|mln\.?|mld\.?|milion\p{L}*|miliard\p{L}*|tysiąc\p{L}*|%|procent|zł|gr|km|cm|mm|kg|mg|TB|PB|GB|MB|KB|ms|°\s*C|℃))""",
             RegexOption.IGNORE_CASE,
         )
         private val VERSION_V_PREFIX_REGEX = Regex(
@@ -995,7 +1006,10 @@ object PolishTextNormalizer {
                 } else {
                     rawPrefix
                 }
-                "$prefix ${formatVersionNumber(match.groupValues[2])}"
+                "$prefix ${formatVersionChain(match.groupValues[2])}"
+            }
+            res = VERSION_AFTER_RELEASE_NOUN_REGEX.replace(res) { match ->
+                "${match.groupValues[1]} ${formatVersionChain(match.groupValues[2])}"
             }
             res = VERSION_V_PREFIX_REGEX.replace(res) { match ->
                 "wersja ${formatVersionNumber(match.groupValues[1])}"
@@ -1009,6 +1023,9 @@ object PolishTextNormalizer {
             }
             return res
         }
+
+        private fun formatVersionChain(raw: String): String =
+            VERSION_TOKEN_REGEX.replace(raw) { formatVersionNumber(it.value) }
 
         private fun formatVersionNumber(raw: String): String =
             raw.split('.').joinToString(" kropka ") { part ->

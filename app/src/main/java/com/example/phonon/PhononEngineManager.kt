@@ -903,6 +903,7 @@ object PhononEngineManager {
                             expressionIntensityPercent = expressionIntensityPercent,
                             emotion = sentence.prosody.emotion,
                             isDialogue = sentence.isDialogue,
+                            hasExclamation = '!' in sentence.text,
                         ),
                     )
 
@@ -1385,6 +1386,7 @@ object PhononEngineManager {
                                 expressionIntensityPercent = expressionIntensityPercent,
                                 emotion = sentence.prosody.emotion,
                                 isDialogue = sentence.isDialogue,
+                                hasExclamation = '!' in sentence.text,
                             ),
                         )
 
@@ -1512,6 +1514,7 @@ object PhononEngineManager {
                 expressionIntensityPercent = expressionIntensityPercent,
                 emotion = sentence.prosody.emotion,
                 isDialogue = sentence.isDialogue,
+                hasExclamation = '!' in sentence.text,
             ),
         )
 
